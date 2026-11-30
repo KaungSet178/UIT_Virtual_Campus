@@ -178,10 +178,14 @@ public class TimetableImportService {
                 throw new ServiceUnavailableException(
                         "The timetable reader is busy (free-tier limit reached). Try again in a minute.");
             }
-            throw new ServiceUnavailableException("The timetable reader is unavailable right now. Try again in a minute.");
+            // Admin-only endpoint: show Gemini's own reason (bad model name, invalid key,
+            // API not enabled...) so it can be fixed without digging through server logs.
+            throw new ServiceUnavailableException("The timetable reader returned an error (" + e.getStatusCode().value()
+                    + " from Gemini, model \"" + model + "\"): " + geminiErrorMessage(e.getResponseBodyAsString()));
         } catch (RestClientException e) {
             log.warn("Timetable import call failed: {}", e.getMessage());
-            throw new ServiceUnavailableException("The timetable reader is unavailable right now. Try again in a minute.");
+            throw new ServiceUnavailableException("Couldn't reach the timetable reader (" + abbreviate(e.getMessage())
+                    + "). Try again in a minute.");
         }
 
         if (response == null) {
@@ -236,6 +240,20 @@ public class TimetableImportService {
 
     private static Map<String, Object> field(String type, String description) {
         return Map.of("type", type, "description", description);
+    }
+
+    /** Gemini errors look like {"error": {"code": 404, "message": "...", "status": "NOT_FOUND"}}. */
+    private String geminiErrorMessage(String body) {
+        try {
+            String message = objectMapper.readTree(body).path("error").path("message").asText("");
+            if (!message.isBlank()) {
+                return message.length() <= 300 ? message : message.substring(0, 300) + "…";
+            }
+        } catch (JsonProcessingException | IllegalArgumentException ignored) {
+            // fall through to the raw body
+        }
+        String raw = body == null || body.isBlank() ? "no details" : body;
+        return raw.length() <= 300 ? raw : raw.substring(0, 300) + "…";
     }
 
     private static String abbreviate(String value) {
