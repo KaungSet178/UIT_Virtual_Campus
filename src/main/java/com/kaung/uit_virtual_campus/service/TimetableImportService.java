@@ -108,18 +108,21 @@ public class TimetableImportService {
     private final RoomRepository roomRepository;
     private final ObjectMapper objectMapper;
     private final String model;
+    private final String fallbackModel;
     private final RestClient http;
 
     public TimetableImportService(
             SubjectRepository subjectRepository,
             RoomRepository roomRepository,
             ObjectMapper objectMapper,
-            @Value("${app.ai.timetable-import.model}") String model
+            @Value("${app.ai.timetable-import.model}") String model,
+            @Value("${app.ai.timetable-import.fallback-model:gemini-flash-latest}") String fallbackModel
     ) {
         this.subjectRepository = subjectRepository;
         this.roomRepository = roomRepository;
         this.objectMapper = objectMapper;
         this.model = model;
+        this.fallbackModel = fallbackModel == null ? "" : fallbackModel.trim();
         SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
         requestFactory.setConnectTimeout(Duration.ofSeconds(15));
         requestFactory.setReadTimeout(Duration.ofSeconds(150));
@@ -162,30 +165,51 @@ public class TimetableImportService {
                         "maxOutputTokens", 16000)
         );
 
-        JsonNode response;
-        try {
-            response = http.post()
-                    .uri(GEMINI_URL, model)
-                    .header("x-goog-api-key", apiKey)
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .body(request)
-                    .retrieve()
-                    .body(JsonNode.class);
-        } catch (RestClientResponseException e) {
-            log.warn("Timetable import call failed: status={} body={}", e.getStatusCode().value(),
-                    abbreviate(e.getResponseBodyAsString()));
-            if (e.getStatusCode().value() == 429) {
-                throw new ServiceUnavailableException(
-                        "The timetable reader is busy (free-tier limit reached). Try again in a minute.");
+        // Try the configured model; if Gemini is overloaded (503/500) retry it once,
+        // then fall back to the stable Flash model so an import rarely fails outright.
+        List<String> models = new java.util.ArrayList<>(List.of(model, model));
+        if (!fallbackModel.isBlank() && !fallbackModel.equals(model)) {
+            models.add(fallbackModel);
+        }
+        JsonNode response = null;
+        String usedModel = model;
+        for (int attempt = 0; attempt < models.size(); attempt++) {
+            usedModel = models.get(attempt);
+            try {
+                response = http.post()
+                        .uri(GEMINI_URL, usedModel)
+                        .header("x-goog-api-key", apiKey)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .body(request)
+                        .retrieve()
+                        .body(JsonNode.class);
+                break;
+            } catch (RestClientResponseException e) {
+                int status = e.getStatusCode().value();
+                log.warn("Timetable import call failed: model={} status={} body={}", usedModel, status,
+                        abbreviate(e.getResponseBodyAsString()));
+                boolean overloaded = status == 503 || status == 500;
+                if (overloaded && attempt < models.size() - 1) {
+                    pause(attempt == 0 ? 2000 : 500);
+                    continue;
+                }
+                if (status == 429) {
+                    throw new ServiceUnavailableException(
+                            "The timetable reader is busy (free-tier limit reached). Try again in a minute.");
+                }
+                if (overloaded) {
+                    throw new ServiceUnavailableException(
+                            "Gemini is overloaded right now (it's on Google's side). Try again in a few minutes.");
+                }
+                // Admin-only endpoint: show Gemini's own reason (bad model name, invalid key,
+                // API not enabled...) so it can be fixed without digging through server logs.
+                throw new ServiceUnavailableException("The timetable reader returned an error (" + status
+                        + " from Gemini, model \"" + usedModel + "\"): " + geminiErrorMessage(e.getResponseBodyAsString()));
+            } catch (RestClientException e) {
+                log.warn("Timetable import call failed: {}", e.getMessage());
+                throw new ServiceUnavailableException("Couldn't reach the timetable reader (" + abbreviate(e.getMessage())
+                        + "). Try again in a minute.");
             }
-            // Admin-only endpoint: show Gemini's own reason (bad model name, invalid key,
-            // API not enabled...) so it can be fixed without digging through server logs.
-            throw new ServiceUnavailableException("The timetable reader returned an error (" + e.getStatusCode().value()
-                    + " from Gemini, model \"" + model + "\"): " + geminiErrorMessage(e.getResponseBodyAsString()));
-        } catch (RestClientException e) {
-            log.warn("Timetable import call failed: {}", e.getMessage());
-            throw new ServiceUnavailableException("Couldn't reach the timetable reader (" + abbreviate(e.getMessage())
-                    + "). Try again in a minute.");
         }
 
         if (response == null) {
@@ -215,7 +239,13 @@ public class TimetableImportService {
             throw new IllegalArgumentException("No classes could be read from that file.");
         }
         try {
-            return objectMapper.readValue(text.toString(), TimetableImportResult.class);
+            TimetableImportResult result = objectMapper.readValue(text.toString(), TimetableImportResult.class);
+            if (usedModel.equals(model)) {
+                return result;
+            }
+            List<String> warnings = new java.util.ArrayList<>(result.warnings());
+            warnings.add("Read with " + usedModel + " because " + model + " was overloaded.");
+            return new TimetableImportResult(result.groupLabel(), result.classes(), warnings);
         } catch (JsonProcessingException e) {
             log.warn("Timetable import returned unreadable JSON: {}", abbreviate(text.toString()));
             throw new IllegalArgumentException("The timetable couldn't be read. Try again or use a clearer photo.");
@@ -254,6 +284,14 @@ public class TimetableImportService {
         }
         String raw = body == null || body.isBlank() ? "no details" : body;
         return raw.length() <= 300 ? raw : raw.substring(0, 300) + "…";
+    }
+
+    private static void pause(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     private static String abbreviate(String value) {
