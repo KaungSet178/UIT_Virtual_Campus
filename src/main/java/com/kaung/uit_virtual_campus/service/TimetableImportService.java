@@ -176,13 +176,17 @@ public class TimetableImportService {
         for (int attempt = 0; attempt < models.size(); attempt++) {
             usedModel = models.get(attempt);
             try {
-                response = http.post()
+                // Read as text and parse ourselves: Gemini sometimes labels its JSON reply
+                // application/octet-stream, which Spring won't convert to JSON directly.
+                String body = http.post()
                         .uri(GEMINI_URL, usedModel)
                         .header("x-goog-api-key", apiKey)
                         .contentType(MediaType.APPLICATION_JSON)
+                        .accept(MediaType.APPLICATION_JSON)
                         .body(request)
                         .retrieve()
-                        .body(JsonNode.class);
+                        .body(String.class);
+                response = parseGeminiResponse(body);
                 break;
             } catch (RestClientResponseException e) {
                 int status = e.getStatusCode().value();
@@ -284,6 +288,18 @@ public class TimetableImportService {
         }
         String raw = body == null || body.isBlank() ? "no details" : body;
         return raw.length() <= 300 ? raw : raw.substring(0, 300) + "…";
+    }
+
+    private JsonNode parseGeminiResponse(String body) {
+        if (body == null || body.isBlank()) {
+            return null;
+        }
+        try {
+            return objectMapper.readTree(body);
+        } catch (JsonProcessingException e) {
+            log.warn("Timetable import got a non-JSON reply: {}", abbreviate(body));
+            throw new ServiceUnavailableException("The timetable reader sent back an unreadable reply. Try again in a minute.");
+        }
     }
 
     private static void pause(long millis) {
