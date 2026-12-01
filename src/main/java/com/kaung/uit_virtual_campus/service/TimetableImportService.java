@@ -64,8 +64,13 @@ public class TimetableImportService {
             listed subject that clearly matches. If none clearly matches, return what is written
             and mark the entry uncertain.
 
-            Rooms: copy the number exactly from the room list below (e.g. "Rm 2-31" or "R-231"
-            means room 231 if that exists). If none matches or no room is shown, mark uncertain.
+            Rooms: UIT timetables usually print the room on its own line under the subject code,
+            as "Room (321)". Return just the room number from the room list below ("321"), not
+            "Room (321)". Other spellings mean the same: "Rm 2-31" or "R-231" is room 231 if
+            that exists. If none matches or no room is shown, mark uncertain.
+
+            Subject codes may carry a session-type suffix such as "(L)" or "(TDA)", e.g.
+            "BIS-9322(L)". Return the code without it ("BIS-9322").
 
             Never invent classes. If part of the image is unreadable, skip it and say so in warnings.
             Mark an entry uncertain whenever you had to guess anything, and say what in `note`.
