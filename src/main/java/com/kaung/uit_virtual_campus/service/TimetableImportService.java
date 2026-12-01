@@ -108,7 +108,7 @@ public class TimetableImportService {
     private final RoomRepository roomRepository;
     private final ObjectMapper objectMapper;
     private final String model;
-    private final String fallbackModel;
+    private final List<String> fallbackModels;
     private final RestClient http;
 
     public TimetableImportService(
@@ -116,13 +116,17 @@ public class TimetableImportService {
             RoomRepository roomRepository,
             ObjectMapper objectMapper,
             @Value("${app.ai.timetable-import.model}") String model,
-            @Value("${app.ai.timetable-import.fallback-model:gemini-flash-latest}") String fallbackModel
+            @Value("${app.ai.timetable-import.fallback-models:gemini-flash-lite-latest,gemini-2.5-flash}") String fallbackModels
     ) {
         this.subjectRepository = subjectRepository;
         this.roomRepository = roomRepository;
         this.objectMapper = objectMapper;
         this.model = model;
-        this.fallbackModel = fallbackModel == null ? "" : fallbackModel.trim();
+        this.fallbackModels = fallbackModels == null ? List.of() : java.util.Arrays.stream(fallbackModels.split(","))
+                .map(String::trim)
+                .filter(m -> !m.isEmpty() && !m.equals(model))
+                .distinct()
+                .toList();
         SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
         requestFactory.setConnectTimeout(Duration.ofSeconds(15));
         requestFactory.setReadTimeout(Duration.ofSeconds(150));
@@ -165,14 +169,14 @@ public class TimetableImportService {
                         "maxOutputTokens", 16000)
         );
 
-        // Try the configured model; if Gemini is overloaded (503/500) retry it once,
-        // then fall back to the stable Flash model so an import rarely fails outright.
+        // Try the configured model, retrying once if Gemini is overloaded (503/500).
+        // Different models have separate capacity and free-tier quotas, so a busy
+        // or rate-limited model is followed by lighter ones instead of failing.
         List<String> models = new java.util.ArrayList<>(List.of(model, model));
-        if (!fallbackModel.isBlank() && !fallbackModel.equals(model)) {
-            models.add(fallbackModel);
-        }
+        models.addAll(fallbackModels);
         JsonNode response = null;
         String usedModel = model;
+        boolean sawBusy = false;
         for (int attempt = 0; attempt < models.size(); attempt++) {
             usedModel = models.get(attempt);
             try {
@@ -193,11 +197,22 @@ public class TimetableImportService {
                 log.warn("Timetable import call failed: model={} status={} body={}", usedModel, status,
                         abbreviate(e.getResponseBodyAsString()));
                 boolean overloaded = status == 503 || status == 500;
-                if (overloaded && attempt < models.size() - 1) {
+                sawBusy |= overloaded || status == 429;
+                boolean hasNext = attempt < models.size() - 1;
+                // A fallback that doesn't exist (404) or a used-up quota (429) just moves on.
+                boolean tryNext = overloaded || status == 429 || (status == 404 && attempt >= 2);
+                if (tryNext && hasNext) {
+                    if (status == 429 && attempt == 0 && models.size() > 2) {
+                        attempt++; // retrying the same rate-limited model won't help
+                    }
                     pause(attempt == 0 ? 2000 : 500);
                     continue;
                 }
-                if (status == 429) {
+                if (status == 429 || (status == 404 && attempt >= 2 && sawBusy)) {
+                    if (status == 404) {
+                        throw new ServiceUnavailableException(
+                                "Gemini is overloaded right now (it's on Google's side). Try again in a few minutes.");
+                    }
                     throw new ServiceUnavailableException(
                             "The timetable reader is busy (free-tier limit reached). Try again in a minute.");
                 }
