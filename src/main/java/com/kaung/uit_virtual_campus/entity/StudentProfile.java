@@ -65,7 +65,8 @@ public class StudentProfile {
     public StudentProfile(User user, String studentNumber, String department,
                           String programme, Short year, AcademicGroup academicGroup) {
         this.user = user;
-        this.studentId = user.getUserId();
+        // Leave studentId empty: @MapsId fills it on save. Setting it makes JPA treat a
+        // new profile as an existing row, and the save fails.
         this.studentNumber = studentNumber;
         this.department = department;
         this.programme = programme;
@@ -74,7 +75,7 @@ public class StudentProfile {
     }
 
     public UUID getStudentId() {
-        return studentId;
+        return studentId != null || user == null ? studentId : user.getUserId();
     }
 
     public User getUser() {
@@ -117,7 +118,7 @@ public class StudentProfile {
         if (!(o instanceof StudentProfile that)) {
             return false;
         }
-        return studentId != null && Objects.equals(studentId, that.studentId);
+        return getStudentId() != null && Objects.equals(getStudentId(), that.getStudentId());
     }
 
     @Override
