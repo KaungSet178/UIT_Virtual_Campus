@@ -64,6 +64,6 @@ public class StudentService {
     }
 
     private String normalize(String value) {
-        return StringUtils.hasText(value) ? value.trim() : null;
+        return StringUtils.hasText(value) ? value.trim() : "";
     }
 }

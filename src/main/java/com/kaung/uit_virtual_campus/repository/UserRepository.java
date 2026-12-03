@@ -24,6 +24,7 @@ public interface UserRepository extends JpaRepository<User, UUID> {
             """)
     List<UUID> findUserIdsByRoleName(@Param("roleName") String roleName);
 
+    /** Pass blank text, not null, to skip query or department: Postgres rejects LOWER() on an untyped null. */
     @Query("""
             SELECT DISTINCT u FROM User u
             JOIN FETCH u.roles roles
@@ -31,14 +32,14 @@ public interface UserRepository extends JpaRepository<User, UUID> {
             LEFT JOIN FETCH sp.academicGroup ag
             WHERE UPPER(roles.roleName) = 'STUDENT'
             AND (
-                :query IS NULL
+                :query = ''
                 OR LOWER(u.fullName) LIKE LOWER(CONCAT('%', :query, '%'))
                 OR LOWER(u.email) LIKE LOWER(CONCAT('%', :query, '%'))
                 OR LOWER(sp.studentNumber) LIKE LOWER(CONCAT('%', :query, '%'))
             )
             AND (:year IS NULL OR sp.year = :year)
             AND (:academicGroupId IS NULL OR ag.groupId = :academicGroupId)
-            AND (:department IS NULL OR LOWER(sp.department) = LOWER(:department))
+            AND (:department = '' OR LOWER(sp.department) = LOWER(:department))
             ORDER BY u.fullName ASC, u.userId ASC
             """)
     List<User> findStudentsForList(
