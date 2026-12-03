@@ -34,21 +34,22 @@ class AcademicGroupServiceTest {
     }
 
     @Test
-    void yearThreeDefaultsToDepartmentGroups() {
+    void yearThreeDefaultsToMajorGroups() {
         AcademicGroupService service = new AcademicGroupService(academicGroupRepository);
-        when(academicGroupRepository.findAllWithFilters((short) 3, AcademicGroupType.DEPARTMENT, null))
+        when(academicGroupRepository.findAllWithFilters((short) 3, AcademicGroupType.MAJOR, null))
                 .thenReturn(List.of(
-                        new AcademicGroup(31L, (short) 3, AcademicGroupType.DEPARTMENT, null, "CS", null),
-                        new AcademicGroup(32L, (short) 3, AcademicGroupType.DEPARTMENT, null, "CT", null)
+                        new AcademicGroup(31L, (short) 3, AcademicGroupType.MAJOR, null, "CS", "Software Engineering"),
+                        new AcademicGroup(32L, (short) 3, AcademicGroupType.MAJOR, null, "CT", "Embedded Systems")
                 ));
 
         List<AcademicGroupResponse> response = service.getAcademicGroups((short) 3, null, null);
 
         assertThat(response).extracting(AcademicGroupResponse::groupType)
-                .containsExactly(AcademicGroupType.DEPARTMENT, AcademicGroupType.DEPARTMENT);
+                .containsExactly(AcademicGroupType.MAJOR, AcademicGroupType.MAJOR);
         assertThat(response).extracting(AcademicGroupResponse::department).containsExactly("CS", "CT");
-        assertThat(response).extracting(AcademicGroupResponse::major).containsOnlyNulls();
-        verify(academicGroupRepository).findAllWithFilters((short) 3, AcademicGroupType.DEPARTMENT, null);
+        assertThat(response).extracting(AcademicGroupResponse::major)
+                .containsExactly("Software Engineering", "Embedded Systems");
+        verify(academicGroupRepository).findAllWithFilters((short) 3, AcademicGroupType.MAJOR, null);
     }
 
     @Test

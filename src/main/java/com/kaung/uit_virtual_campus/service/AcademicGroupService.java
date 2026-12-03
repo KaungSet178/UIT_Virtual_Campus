@@ -48,9 +48,6 @@ public class AcademicGroupService {
         if (year <= 2) {
             return AcademicGroupType.SECTION;
         }
-        if (year == 3) {
-            return AcademicGroupType.DEPARTMENT;
-        }
         return AcademicGroupType.MAJOR;
     }
 }
