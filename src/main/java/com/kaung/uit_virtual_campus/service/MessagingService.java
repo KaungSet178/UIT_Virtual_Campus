@@ -6,6 +6,7 @@ import com.kaung.uit_virtual_campus.dto.ConversationSummaryResponse;
 import com.kaung.uit_virtual_campus.dto.EditMessageRequest;
 import com.kaung.uit_virtual_campus.dto.ForwardMessageRequest;
 import com.kaung.uit_virtual_campus.dto.MessageContactResponse;
+import com.kaung.uit_virtual_campus.dto.MessageDeletedEvent;
 import com.kaung.uit_virtual_campus.dto.MessagePageResponse;
 import com.kaung.uit_virtual_campus.dto.MessageReadEvent;
 import com.kaung.uit_virtual_campus.dto.MessageResponse;
@@ -298,6 +299,49 @@ public class MessagingService {
                 .toList();
         sendEventAfterCommit(recipientUserIds, "chat_message_edited", response);
         return response;
+    }
+
+    @Transactional
+    public void deleteMessage(Long conversationId, Long messageId) {
+        UUID currentUserId = currentUserService.getCurrentUserId();
+        List<ConversationParticipant> participants = loadConversationParticipantsForMember(conversationId, currentUserId);
+        Message message = messageRepository.findByMessageIdAndConversationIdWithDetails(messageId, conversationId)
+                .orElseThrow(() -> new ResourceNotFoundException("Message not found with id: " + messageId));
+
+        if (!message.getSender().getUserId().equals(currentUserId)) {
+            throw new AccessDeniedException("You can only delete your own messages.");
+        }
+
+        messageRepository.clearReplyReferences(messageId);
+        messageRepository.deleteById(messageId);
+        messageRepository.flush();
+
+        Conversation conversation = conversationRepository.findById(conversationId)
+                .orElseThrow(() -> new ResourceNotFoundException("Conversation not found with id: " + conversationId));
+        Message newLatest = messageRepository.findTopByConversationConversationIdOrderByMessageIdDesc(conversationId)
+                .orElse(null);
+        if (newLatest == null) {
+            conversation.recordLatestMessage(null, null, null);
+        } else {
+            conversation.recordLatestMessage(
+                    newLatest.getSender().getUserId(),
+                    buildPreview(newLatest.getBody()),
+                    newLatest.getCreatedAt()
+            );
+        }
+
+        MessageDeletedEvent event = new MessageDeletedEvent(
+                conversationId,
+                messageId,
+                currentUserId,
+                conversation.getLastMessagePreview(),
+                conversation.getLastMessageAt(),
+                conversation.getLastSenderId()
+        );
+        List<UUID> recipientUserIds = participants.stream()
+                .map(p -> p.getId().getUserId())
+                .toList();
+        sendEventAfterCommit(recipientUserIds, "chat_message_deleted", event);
     }
 
     @Transactional

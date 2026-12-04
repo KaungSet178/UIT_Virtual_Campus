@@ -13,6 +13,7 @@ import com.kaung.uit_virtual_campus.service.MessagingService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -83,6 +84,15 @@ public class MessageController {
             @Valid @RequestBody EditMessageRequest request
     ) {
         return messagingService.editMessage(conversationId, messageId, request);
+    }
+
+    @DeleteMapping("/conversations/{conversationId}/messages/{messageId}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void deleteMessage(
+            @PathVariable Long conversationId,
+            @PathVariable Long messageId
+    ) {
+        messagingService.deleteMessage(conversationId, messageId);
     }
 
     @PostMapping("/forward")

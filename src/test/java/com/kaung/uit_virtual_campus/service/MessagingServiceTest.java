@@ -4,6 +4,7 @@ import com.kaung.uit_virtual_campus.dto.ConversationCreateRequest;
 import com.kaung.uit_virtual_campus.dto.ConversationSummaryResponse;
 import com.kaung.uit_virtual_campus.dto.EditMessageRequest;
 import com.kaung.uit_virtual_campus.dto.ForwardMessageRequest;
+import com.kaung.uit_virtual_campus.dto.MessageDeletedEvent;
 import com.kaung.uit_virtual_campus.dto.MessagePageResponse;
 import com.kaung.uit_virtual_campus.dto.MessageResponse;
 import com.kaung.uit_virtual_campus.dto.SendMessageRequest;
@@ -367,5 +368,42 @@ class MessagingServiceTest {
         assertThatThrownBy(() -> messagingService.forwardMessage(
                 new ForwardMessageRequest(10L, 5L, List.of(1L, 2L, 3L, 4L, 5L, 6L), List.of())))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    @DisplayName("Deletes own message, updates latest preview, and forbids deleting peer message")
+    void deleteOwnMessageAndForbidPeerDelete() {
+        OffsetDateTime t0 = OffsetDateTime.now(clock);
+        Conversation conv = new Conversation(ConversationType.DIRECT, "k", t0);
+        ReflectionTestUtils.setField(conv, "conversationId", 10L);
+        conv.recordLatestMessage(alice.getUserId(), "Latest msg", t0.plusMinutes(2));
+        ConversationParticipant p1 = new ConversationParticipant(conv, alice, t0);
+        ConversationParticipant p2 = new ConversationParticipant(conv, bob, t0);
+
+        Message earlierMsg = new Message(conv, bob, "Earlier msg", t0.plusMinutes(1));
+        ReflectionTestUtils.setField(earlierMsg, "messageId", 69L);
+        Message ownMessage = new Message(conv, alice, "Latest msg", t0.plusMinutes(2));
+        ReflectionTestUtils.setField(ownMessage, "messageId", 70L);
+
+        when(currentUserService.getCurrentUserId()).thenReturn(alice.getUserId());
+        when(participantRepository.findByConversationIdsWithUser(List.of(10L))).thenReturn(List.of(p1, p2));
+        when(messageRepository.findByMessageIdAndConversationIdWithDetails(70L, 10L))
+                .thenReturn(Optional.of(ownMessage));
+        when(messageRepository.findByMessageIdAndConversationIdWithDetails(69L, 10L))
+                .thenReturn(Optional.of(earlierMsg));
+        when(conversationRepository.findById(10L)).thenReturn(Optional.of(conv));
+        when(messageRepository.findTopByConversationConversationIdOrderByMessageIdDesc(10L))
+                .thenReturn(Optional.of(earlierMsg));
+
+        messagingService.deleteMessage(10L, 70L);
+
+        verify(messageRepository).clearReplyReferences(70L);
+        verify(messageRepository).deleteById(70L);
+        assertThat(conv.getLastMessagePreview()).isEqualTo("Earlier msg");
+        assertThat(conv.getLastSenderId()).isEqualTo(bob.getUserId());
+        verify(sseService).sendEvent(eq(bob.getUserId()), eq("chat_message_deleted"), any(MessageDeletedEvent.class));
+
+        assertThatThrownBy(() -> messagingService.deleteMessage(10L, 69L))
+                .isInstanceOf(AccessDeniedException.class);
     }
 }

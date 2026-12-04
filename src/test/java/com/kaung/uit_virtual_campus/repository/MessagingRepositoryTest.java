@@ -133,5 +133,14 @@ class MessagingRepositoryTest {
                 conversation.getConversationId(), null, PageRequest.of(0, 1));
         assertThat(page.get(0).getReplyToMessage()).isNotNull();
         assertThat(page.get(0).getReplyToMessage().getSender().getFullName()).isEqualTo("Alice");
+
+        messageRepository.clearReplyReferences(parent.getMessageId());
+        messageRepository.deleteById(parent.getMessageId());
+        entityManager.flush();
+        entityManager.clear();
+
+        List<Message> afterDelete = messageRepository.findPageByConversationId(
+                conversation.getConversationId(), null, PageRequest.of(0, 1));
+        assertThat(afterDelete.get(0).getReplyToMessage()).isNull();
     }
 }

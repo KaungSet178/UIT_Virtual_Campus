@@ -3,6 +3,7 @@ package com.kaung.uit_virtual_campus.repository;
 import com.kaung.uit_virtual_campus.entity.Message;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -42,6 +43,10 @@ public interface MessageRepository extends JpaRepository<Message, Long> {
     );
 
     Optional<Message> findTopByConversationConversationIdOrderByMessageIdDesc(Long conversationId);
+
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("UPDATE Message m SET m.replyToMessage = null WHERE m.replyToMessage.messageId = :messageId")
+    int clearReplyReferences(@Param("messageId") Long messageId);
 
     @Query("""
             SELECT m.conversation.conversationId, COUNT(m)
