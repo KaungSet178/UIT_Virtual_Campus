@@ -11,6 +11,7 @@ import com.kaung.uit_virtual_campus.entity.User;
 import com.kaung.uit_virtual_campus.exception.ConflictException;
 import com.kaung.uit_virtual_campus.repository.ClubMembershipRepository;
 import com.kaung.uit_virtual_campus.repository.ClubRepository;
+import com.kaung.uit_virtual_campus.repository.RoleRepository;
 import com.kaung.uit_virtual_campus.repository.StudentProfileRepository;
 import com.kaung.uit_virtual_campus.repository.UserRepository;
 import org.junit.jupiter.api.BeforeEach;
@@ -43,6 +44,9 @@ class ClubServiceTest {
     private UserRepository userRepository;
 
     @Mock
+    private RoleRepository roleRepository;
+
+    @Mock
     private StudentProfileRepository studentProfileRepository;
 
     @Mock
@@ -64,6 +68,7 @@ class ClubServiceTest {
         clubService = new ClubService(
                 clubRepository,
                 userRepository,
+                roleRepository,
                 studentProfileRepository,
                 clubMembershipRepository,
                 currentUserService,
@@ -95,6 +100,7 @@ class ClubServiceTest {
 
         assertThat(response.clubId()).isEqualTo(10L);
         verify(clubMembershipRepository).save(any(ClubMembership.class));
+        verify(roleRepository, never()).findByRoleNameIgnoreCase(any());
     }
 
     @Test
@@ -114,16 +120,53 @@ class ClubServiceTest {
     }
 
     @Test
-    @DisplayName("Create club rejects leader without CLUB_LEADER role")
-    void createClubRejectsInvalidLeader() {
+    @DisplayName("Create club gives a plain student the CLUB_LEADER role")
+    void createClubGrantsClubLeaderRole() {
+        Role leaderRole = new Role((short) 2, "CLUB_LEADER");
         User studentOnly = new User(UUID.randomUUID(), "student@example.com", "Student", null,
                 LocalDateTime.now(), LocalDateTime.now(), Set.of(new Role((short) 1, "STUDENT")));
-        ClubCreateRequest request = new ClubCreateRequest(studentOnly.getUserId(), "Programming Club", "Desc", null, null, null);
+        StudentProfile studentProfile = new StudentProfile(studentOnly, "S002", "CS", (short) 1);
+        Club newClub = new Club(11L, studentOnly, "Art Club", "Desc", null, null, null, null, null);
+        ClubCreateRequest request = new ClubCreateRequest(studentOnly.getUserId(), "Art Club", "Desc", null, null, null);
         when(userRepository.findWithRolesByUserId(studentOnly.getUserId())).thenReturn(Optional.of(studentOnly));
+        when(studentProfileRepository.findWithUserByStudentId(studentOnly.getUserId())).thenReturn(Optional.of(studentProfile));
+        when(clubRepository.existsByClubNameIgnoreCase("Art Club")).thenReturn(false);
+        when(roleRepository.findByRoleNameIgnoreCase("CLUB_LEADER")).thenReturn(Optional.of(leaderRole));
+        when(clubRepository.save(any(Club.class))).thenReturn(newClub);
+        when(clubMembershipRepository.findByClubIdAndStudentIdWithDetails(11L, studentOnly.getUserId())).thenReturn(Optional.empty());
+
+        clubService.createClub(request);
+
+        assertThat(studentOnly.getRoles()).extracting(Role::getRoleName).contains("STUDENT", "CLUB_LEADER");
+        verify(userRepository).save(studentOnly);
+    }
+
+    @Test
+    @DisplayName("Create club rejects a leader who is not a student")
+    void createClubRejectsNonStudentLeader() {
+        ClubCreateRequest request = new ClubCreateRequest(admin.getUserId(), "Programming Club", "Desc", null, null, null);
+        when(userRepository.findWithRolesByUserId(admin.getUserId())).thenReturn(Optional.of(admin));
 
         assertThatThrownBy(() -> clubService.createClub(request))
                 .isInstanceOf(IllegalArgumentException.class)
-                .hasMessageContaining("ROLE_CLUB_LEADER");
+                .hasMessage("Club leader must be a student.");
+        verify(clubRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("Create club does not grant the role when the club name is taken")
+    void createClubKeepsRoleWhenNameIsTaken() {
+        User studentOnly = new User(UUID.randomUUID(), "student@example.com", "Student", null,
+                LocalDateTime.now(), LocalDateTime.now(), Set.of(new Role((short) 1, "STUDENT")));
+        StudentProfile studentProfile = new StudentProfile(studentOnly, "S002", "CS", (short) 1);
+        ClubCreateRequest request = new ClubCreateRequest(studentOnly.getUserId(), "Programming Club", "Desc", null, null, null);
+        when(userRepository.findWithRolesByUserId(studentOnly.getUserId())).thenReturn(Optional.of(studentOnly));
+        when(studentProfileRepository.findWithUserByStudentId(studentOnly.getUserId())).thenReturn(Optional.of(studentProfile));
+        when(clubRepository.existsByClubNameIgnoreCase("Programming Club")).thenReturn(true);
+
+        assertThatThrownBy(() -> clubService.createClub(request)).isInstanceOf(ConflictException.class);
+        assertThat(studentOnly.getRoles()).extracting(Role::getRoleName).containsExactly("STUDENT");
+        verify(userRepository, never()).save(any());
     }
 
     @Test

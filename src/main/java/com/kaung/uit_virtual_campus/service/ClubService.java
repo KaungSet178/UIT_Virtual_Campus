@@ -13,6 +13,7 @@ import com.kaung.uit_virtual_campus.exception.ResourceNotFoundException;
 import com.kaung.uit_virtual_campus.repository.ClubMembershipRepository;
 import com.kaung.uit_virtual_campus.repository.ClubRepository;
 import com.kaung.uit_virtual_campus.repository.StudentProfileRepository;
+import com.kaung.uit_virtual_campus.repository.RoleRepository;
 import com.kaung.uit_virtual_campus.repository.UserRepository;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
@@ -29,6 +30,7 @@ public class ClubService {
 
     private final ClubRepository clubRepository;
     private final UserRepository userRepository;
+    private final RoleRepository roleRepository;
     private final StudentProfileRepository studentProfileRepository;
     private final ClubMembershipRepository clubMembershipRepository;
     private final CurrentUserService currentUserService;
@@ -38,6 +40,7 @@ public class ClubService {
     public ClubService(
             ClubRepository clubRepository,
             UserRepository userRepository,
+            RoleRepository roleRepository,
             StudentProfileRepository studentProfileRepository,
             ClubMembershipRepository clubMembershipRepository,
             CurrentUserService currentUserService,
@@ -46,6 +49,7 @@ public class ClubService {
     ) {
         this.clubRepository = clubRepository;
         this.userRepository = userRepository;
+        this.roleRepository = roleRepository;
         this.studentProfileRepository = studentProfileRepository;
         this.clubMembershipRepository = clubMembershipRepository;
         this.currentUserService = currentUserService;
@@ -74,6 +78,7 @@ public class ClubService {
                 .orElseThrow(() -> new ResourceNotFoundException("Leader not found with id: " + request.leaderId()));
         StudentProfile leaderProfile = validateLeader(leader);
         validateUniqueClubName(request.clubName());
+        grantClubLeaderRole(leader);
 
         try {
             Club saved = clubRepository.save(new Club(
@@ -126,11 +131,21 @@ public class ClubService {
     }
 
     private StudentProfile validateLeader(User leader) {
-        if (!authorizationService.isStudent(leader) || !authorizationService.isClubLeader(leader)) {
-            throw new IllegalArgumentException("Club leader must be a student with ROLE_CLUB_LEADER.");
+        if (!authorizationService.isStudent(leader)) {
+            throw new IllegalArgumentException("Club leader must be a student.");
         }
         return studentProfileRepository.findWithUserByStudentId(leader.getUserId())
                 .orElseThrow(() -> new IllegalArgumentException("Club leader must have a student profile."));
+    }
+
+    /** The student named as leader becomes a club leader, so the admin doesn't have to grant the role first. */
+    private void grantClubLeaderRole(User leader) {
+        if (authorizationService.isClubLeader(leader)) {
+            return;
+        }
+        leader.addRole(roleRepository.findByRoleNameIgnoreCase("CLUB_LEADER")
+                .orElseThrow(() -> new ResourceNotFoundException("Role not found: CLUB_LEADER")));
+        userRepository.save(leader);
     }
 
     private void validateUniqueClubName(String clubName) {
