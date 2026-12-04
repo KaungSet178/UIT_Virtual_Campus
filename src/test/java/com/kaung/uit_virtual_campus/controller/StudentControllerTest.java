@@ -1,6 +1,7 @@
 package com.kaung.uit_virtual_campus.controller;
 
 import com.kaung.uit_virtual_campus.dto.AcademicGroupResponse;
+import com.kaung.uit_virtual_campus.dto.StudentDirectoryResponse;
 import com.kaung.uit_virtual_campus.dto.StudentListResponse;
 import com.kaung.uit_virtual_campus.entity.AcademicGroupType;
 import com.kaung.uit_virtual_campus.service.StudentService;
@@ -48,6 +49,36 @@ class StudentControllerTest {
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.status").value(403))
                 .andExpect(jsonPath("$.path").value("/api/students"));
+    }
+
+    @Test
+    @WithMockUser(roles = "STUDENT")
+    @DisplayName("GET /api/students/directory allows students and leaves out phone numbers")
+    void studentDirectoryAllowsStudents() throws Exception {
+        when(studentService.listStudentDirectory()).thenReturn(List.of(
+                new StudentDirectoryResponse(
+                        "ksthar@uit.edu.mm",
+                        "Kaung Set Thar",
+                        null,
+                        "UIT-TEST-001",
+                        (short) 1,
+                        new AcademicGroupResponse(1L, (short) 1, AcademicGroupType.SECTION, "A", null, null)
+                )
+        ));
+
+        mockMvc.perform(get("/api/students/directory"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].fullName").value("Kaung Set Thar"))
+                .andExpect(jsonPath("$[0].academicGroup.sectionName").value("A"))
+                .andExpect(jsonPath("$[0].phone").doesNotExist())
+                .andExpect(jsonPath("$[0].userId").doesNotExist());
+    }
+
+    @Test
+    @DisplayName("GET /api/students/directory requires authentication")
+    void studentDirectoryRequiresAuthentication() throws Exception {
+        mockMvc.perform(get("/api/students/directory"))
+                .andExpect(status().isUnauthorized());
     }
 
     @Test

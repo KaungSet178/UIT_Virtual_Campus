@@ -1,5 +1,6 @@
 package com.kaung.uit_virtual_campus.service;
 
+import com.kaung.uit_virtual_campus.dto.StudentDirectoryResponse;
 import com.kaung.uit_virtual_campus.dto.StudentListResponse;
 import com.kaung.uit_virtual_campus.entity.AcademicGroup;
 import com.kaung.uit_virtual_campus.entity.AcademicGroupType;
@@ -128,6 +129,14 @@ class StudentServiceTest {
                         "profile.missing@uit.edu.mm"
                 )
                 .doesNotContain("admin@uit.edu.mm");
+    }
+
+    @Test
+    @DisplayName("The student directory lists students who finished sign-up, once each")
+    void studentDirectorySkipsUnfinishedProfiles() {
+        assertThat(studentService.listStudentDirectory())
+                .extracting(StudentDirectoryResponse::email)
+                .containsExactlyInAnyOrder("ksthar@uit.edu.mm", "ayeaye@uit.edu.mm");
     }
 
     @Test

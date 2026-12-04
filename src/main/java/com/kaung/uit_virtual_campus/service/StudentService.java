@@ -1,6 +1,7 @@
 package com.kaung.uit_virtual_campus.service;
 
 import com.kaung.uit_virtual_campus.dto.AcademicGroupResponse;
+import com.kaung.uit_virtual_campus.dto.StudentDirectoryResponse;
 import com.kaung.uit_virtual_campus.dto.StudentListResponse;
 import com.kaung.uit_virtual_campus.entity.AcademicGroup;
 import com.kaung.uit_virtual_campus.entity.StudentProfile;
@@ -36,6 +37,22 @@ public class StudentService {
                 )
                 .stream()
                 .map(this::toResponse)
+                .toList();
+    }
+
+    public List<StudentDirectoryResponse> listStudentDirectory() {
+        return userRepository.findStudentsForList("", null, null, "")
+                .stream()
+                .filter(user -> user.getStudentProfile() != null)
+                .map(this::toResponse)
+                .map(student -> new StudentDirectoryResponse(
+                        student.email(),
+                        student.fullName(),
+                        student.profileImage(),
+                        student.studentNumber(),
+                        student.year(),
+                        student.academicGroup()
+                ))
                 .toList();
     }
 
