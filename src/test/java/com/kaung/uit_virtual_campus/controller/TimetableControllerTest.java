@@ -61,10 +61,12 @@ class TimetableControllerTest {
     private ScheduleService scheduleService;
 
     @Test
-    @DisplayName("Unauthenticated timetable request returns 401")
-    void unauthenticatedTimetableReturns401() throws Exception {
+    @DisplayName("Guests can read class timetables")
+    void guestCanReadTimetable() throws Exception {
         mockMvc.perform(get("/api/timetable"))
-                .andExpect(status().isUnauthorized());
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/api/schedules"))
+                .andExpect(status().isOk());
     }
 
     @Test

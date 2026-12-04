@@ -39,27 +39,27 @@ class CampusControllerTest {
     @MockitoBean
     private RoomService roomService;
 
-    // --- Unauthenticated Security Tests (401) ---
+    // --- Guest (unauthenticated) access: the campus map is public ---
 
     @Test
-    @DisplayName("Unauthenticated request to /api/buildings returns 401")
-    void unauthenticatedBuildingsReturns401() throws Exception {
+    @DisplayName("Guests can read /api/buildings")
+    void guestCanReadBuildings() throws Exception {
         mockMvc.perform(get("/api/buildings"))
-                .andExpect(status().isUnauthorized());
+                .andExpect(status().isOk());
     }
 
     @Test
-    @DisplayName("Unauthenticated request to /api/floors/1 returns 401")
-    void unauthenticatedFloorsReturns401() throws Exception {
-        mockMvc.perform(get("/api/floors/1"))
-                .andExpect(status().isUnauthorized());
+    @DisplayName("Guests can read /api/floors/1/rooms")
+    void guestCanReadFloorRooms() throws Exception {
+        mockMvc.perform(get("/api/floors/1/rooms"))
+                .andExpect(status().isOk());
     }
 
     @Test
-    @DisplayName("Unauthenticated request to /api/rooms returns 401")
-    void unauthenticatedRoomsReturns401() throws Exception {
+    @DisplayName("Guests can read /api/rooms")
+    void guestCanReadRooms() throws Exception {
         mockMvc.perform(get("/api/rooms"))
-                .andExpect(status().isUnauthorized());
+                .andExpect(status().isOk());
     }
 
     // --- BuildingController Tests ---

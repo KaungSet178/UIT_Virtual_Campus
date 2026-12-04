@@ -40,6 +40,19 @@ public class SecurityConfig {
                         .requestMatchers("/actuator/health").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/academic-groups", "/api/academic-groups/*").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/electives/available").permitAll()
+                        // Guest mode: campus information anyone may read without signing in.
+                        // Personal data (your clubs, member lists, reservations, students) stays private.
+                        .requestMatchers(HttpMethod.GET, "/api/clubs/me").authenticated()
+                        .requestMatchers(HttpMethod.GET,
+                                "/api/buildings", "/api/buildings/*", "/api/buildings/*/floors",
+                                "/api/floors/*", "/api/floors/*/rooms",
+                                "/api/rooms", "/api/rooms/*", "/api/rooms/*/availability",
+                                "/api/events", "/api/events/*",
+                                "/api/clubs", "/api/clubs/*", "/api/clubs/*/gallery",
+                                "/api/timetable", "/api/schedules", "/api/schedules/*",
+                                "/api/semesters", "/api/semesters/*",
+                                "/api/subjects", "/api/subjects/*",
+                                "/api/course-offerings", "/api/course-offerings/*").permitAll()
                         .anyRequest().authenticated())
                 .oauth2ResourceServer(oauth2 -> oauth2
                         .jwt(jwt -> jwt.jwtAuthenticationConverter(jwtAuthenticationConverter)))

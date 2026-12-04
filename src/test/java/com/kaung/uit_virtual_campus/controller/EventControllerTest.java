@@ -47,9 +47,13 @@ class EventControllerTest {
     private EventService eventService;
 
     @Test
-    @DisplayName("Unauthenticated event list returns 401")
-    void unauthenticatedListReturns401() throws Exception {
+    @DisplayName("Guests can list events but not create them")
+    void guestCanListEvents() throws Exception {
         mockMvc.perform(get("/api/events"))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/api/events/upcoming"))
+                .andExpect(status().isOk());
+        mockMvc.perform(post("/api/events").contentType("application/json").content("{}"))
                 .andExpect(status().isUnauthorized());
     }
 

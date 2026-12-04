@@ -58,10 +58,22 @@ class ClubControllerTest {
     private ClubGalleryService clubGalleryService;
 
     @Test
-    @DisplayName("Unauthenticated club list returns 401")
-    void unauthenticatedClubListReturns401() throws Exception {
+    @DisplayName("Guests can list clubs and see a club's gallery")
+    void guestCanListClubs() throws Exception {
         mockMvc.perform(get("/api/clubs"))
-                .andExpect(status().isUnauthorized());
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/api/clubs/10/gallery"))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    @DisplayName("Guests cannot see member names, their clubs, or change anything")
+    void guestCannotReachPrivateClubData() throws Exception {
+        mockMvc.perform(get("/api/clubs/me")).andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/api/clubs/10/members")).andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/api/clubs/10/members/manage")).andExpect(status().isUnauthorized());
+        mockMvc.perform(post("/api/clubs/10/join")).andExpect(status().isUnauthorized());
+        verifyNoInteractions(clubMembershipService);
     }
 
     @Test
