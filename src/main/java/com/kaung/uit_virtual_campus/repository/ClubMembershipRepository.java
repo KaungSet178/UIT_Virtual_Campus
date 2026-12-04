@@ -55,6 +55,16 @@ public interface ClubMembershipRepository extends JpaRepository<ClubMembership, 
             JOIN FETCH c.leader leader
             JOIN FETCH m.student sp
             JOIN FETCH sp.user u
+            WHERE m.membershipId = :membershipId
+            """)
+    Optional<ClubMembership> findByIdWithDetails(@Param("membershipId") Long membershipId);
+
+    @Query("""
+            SELECT m FROM ClubMembership m
+            JOIN FETCH m.club c
+            JOIN FETCH c.leader leader
+            JOIN FETCH m.student sp
+            JOIN FETCH sp.user u
             WHERE sp.studentId = :studentId
             ORDER BY c.clubName ASC
             """)

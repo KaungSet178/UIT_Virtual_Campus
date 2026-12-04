@@ -7,6 +7,7 @@ import com.kaung.uit_virtual_campus.dto.ClubGalleryResponse;
 import com.kaung.uit_virtual_campus.dto.ClubMemberResponse;
 import com.kaung.uit_virtual_campus.dto.ClubResponse;
 import com.kaung.uit_virtual_campus.dto.ClubUpdateRequest;
+import com.kaung.uit_virtual_campus.dto.ClubMemberManagementResponse;
 import com.kaung.uit_virtual_campus.dto.MyClubResponse;
 import com.kaung.uit_virtual_campus.entity.ClubMembershipStatus;
 import com.kaung.uit_virtual_campus.service.ClubGalleryService;
@@ -102,13 +103,67 @@ class ClubControllerTest {
                 "Programming Club",
                 null,
                 false,
-                ClubMembershipStatus.ACTIVE,
+                ClubMembershipStatus.PENDING,
                 null
         ));
 
         mockMvc.perform(post("/api/clubs/10/join"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.membershipStatus").value("ACTIVE"));
+                .andExpect(jsonPath("$.membershipStatus").value("PENDING"));
+    }
+
+    @Test
+    @DisplayName("Join requests need sign-in")
+    void joinRequestsRequireAuthentication() throws Exception {
+        mockMvc.perform(get("/api/clubs/10/join-requests")).andExpect(status().isUnauthorized());
+        mockMvc.perform(patch("/api/clubs/10/join-requests/100/approve")).andExpect(status().isUnauthorized());
+        verifyNoInteractions(clubMembershipService);
+    }
+
+    @Test
+    @WithMockUser
+    @DisplayName("Leader can list, approve and reject join requests")
+    void leaderAnswersJoinRequests() throws Exception {
+        UUID studentId = UUID.fromString("99999999-9999-9999-9999-999999999999");
+        when(clubMembershipService.getJoinRequests(10L)).thenReturn(java.util.List.of(new ClubMemberManagementResponse(
+                100L, studentId, "Student", "student@example.com", "S001", null, (short) 1,
+                ClubMembershipStatus.PENDING, null)));
+        when(clubMembershipService.approveJoinRequest(10L, 100L)).thenReturn(new ClubMemberManagementResponse(
+                100L, studentId, "Student", "student@example.com", "S001", null, (short) 1,
+                ClubMembershipStatus.ACTIVE, null));
+        when(clubMembershipService.rejectJoinRequest(10L, 101L)).thenReturn(new ClubMemberManagementResponse(
+                101L, studentId, "Student", "student@example.com", "S001", null, (short) 1,
+                ClubMembershipStatus.REJECTED, null));
+
+        mockMvc.perform(get("/api/clubs/10/join-requests"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].status").value("PENDING"));
+        mockMvc.perform(patch("/api/clubs/10/join-requests/100/approve"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("ACTIVE"));
+        mockMvc.perform(patch("/api/clubs/10/join-requests/101/reject"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("REJECTED"));
+    }
+
+    @Test
+    @WithMockUser
+    @DisplayName("Leader can suspend and reinstate members")
+    void leaderSuspendsAndReinstatesMembers() throws Exception {
+        UUID studentId = UUID.fromString("99999999-9999-9999-9999-999999999999");
+        when(clubMembershipService.suspendMember(10L, 100L)).thenReturn(new ClubMemberManagementResponse(
+                100L, studentId, "Student", "student@example.com", "S001", null, (short) 1,
+                ClubMembershipStatus.SUSPENDED, null));
+        when(clubMembershipService.reinstateMember(10L, 100L)).thenReturn(new ClubMemberManagementResponse(
+                100L, studentId, "Student", "student@example.com", "S001", null, (short) 1,
+                ClubMembershipStatus.ACTIVE, null));
+
+        mockMvc.perform(patch("/api/clubs/10/members/100/suspend"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("SUSPENDED"));
+        mockMvc.perform(patch("/api/clubs/10/members/100/reinstate"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("ACTIVE"));
     }
 
     @Test

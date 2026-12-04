@@ -76,6 +76,43 @@ public class ClubController {
         return clubMembershipService.getMembersForManagement(clubId);
     }
 
+    @GetMapping("/{clubId}/join-requests")
+    public List<ClubMemberManagementResponse> listJoinRequests(@PathVariable Long clubId) {
+        return clubMembershipService.getJoinRequests(clubId);
+    }
+
+    @PatchMapping("/{clubId}/join-requests/{membershipId}/approve")
+    public ClubMemberManagementResponse approveJoinRequest(
+            @PathVariable Long clubId,
+            @PathVariable Long membershipId
+    ) {
+        return clubMembershipService.approveJoinRequest(clubId, membershipId);
+    }
+
+    @PatchMapping("/{clubId}/join-requests/{membershipId}/reject")
+    public ClubMemberManagementResponse rejectJoinRequest(
+            @PathVariable Long clubId,
+            @PathVariable Long membershipId
+    ) {
+        return clubMembershipService.rejectJoinRequest(clubId, membershipId);
+    }
+
+    @PatchMapping("/{clubId}/members/{membershipId}/suspend")
+    public ClubMemberManagementResponse suspendMember(
+            @PathVariable Long clubId,
+            @PathVariable Long membershipId
+    ) {
+        return clubMembershipService.suspendMember(clubId, membershipId);
+    }
+
+    @PatchMapping("/{clubId}/members/{membershipId}/reinstate")
+    public ClubMemberManagementResponse reinstateMember(
+            @PathVariable Long clubId,
+            @PathVariable Long membershipId
+    ) {
+        return clubMembershipService.reinstateMember(clubId, membershipId);
+    }
+
     @PostMapping("/{clubId}/join")
     public MyClubResponse joinClub(@PathVariable Long clubId) {
         return clubMembershipService.joinClub(clubId);

@@ -83,8 +83,36 @@ public class ClubMembership {
         return status;
     }
 
+    /** A student's request to join, waiting for the leader. Not a member yet. */
+    public static ClubMembership joinRequest(Club club, StudentProfile student) {
+        ClubMembership membership = new ClubMembership(club, student);
+        membership.status = ClubMembershipStatus.PENDING;
+        return membership;
+    }
+
     public void activate() {
         this.status = ClubMembershipStatus.ACTIVE;
+    }
+
+    /** Ask again after leaving or being turned down. joinedAt holds the request time until approval. */
+    public void requestToJoin() {
+        this.status = ClubMembershipStatus.PENDING;
+        this.joinedAt = OffsetDateTime.now();
+    }
+
+    /** The leader accepted the request: the student is a member from now. */
+    public void approve() {
+        this.status = ClubMembershipStatus.ACTIVE;
+        this.joinedAt = OffsetDateTime.now();
+    }
+
+    public void reject() {
+        this.status = ClubMembershipStatus.REJECTED;
+    }
+
+    /** The leader took the student out of the club; only the leader can undo it. */
+    public void suspend() {
+        this.status = ClubMembershipStatus.SUSPENDED;
     }
 
     public void leave() {
