@@ -16,6 +16,8 @@ public interface MessageRepository extends JpaRepository<Message, Long> {
     @Query("""
             SELECT m FROM Message m
             JOIN FETCH m.sender s
+            LEFT JOIN FETCH m.replyToMessage r
+            LEFT JOIN FETCH r.sender rs
             WHERE m.conversation.conversationId = :conversationId
               AND (:beforeId IS NULL OR m.messageId < :beforeId)
             ORDER BY m.messageId DESC
@@ -24,6 +26,19 @@ public interface MessageRepository extends JpaRepository<Message, Long> {
             @Param("conversationId") Long conversationId,
             @Param("beforeId") Long beforeId,
             Pageable pageable
+    );
+
+    @Query("""
+            SELECT m FROM Message m
+            JOIN FETCH m.sender s
+            LEFT JOIN FETCH m.replyToMessage r
+            LEFT JOIN FETCH r.sender rs
+            WHERE m.messageId = :messageId
+              AND m.conversation.conversationId = :conversationId
+            """)
+    Optional<Message> findByMessageIdAndConversationIdWithDetails(
+            @Param("messageId") Long messageId,
+            @Param("conversationId") Long conversationId
     );
 
     Optional<Message> findTopByConversationConversationIdOrderByMessageIdDesc(Long conversationId);

@@ -106,4 +106,32 @@ class MessagingRepositoryTest {
                 conversation.getConversationId(), cursor, PageRequest.of(0, 2));
         assertThat(older).extracting(Message::getBody).containsExactly("First");
     }
+
+    @Test
+    @DisplayName("Orders SAVED conversation first and loads replyToMessage details")
+    void ordersSavedFirstAndLoadsReply() {
+        User managedAlice = entityManager.find(User.class, alice.getUserId());
+        User managedBob = entityManager.find(User.class, bob.getUserId());
+        Conversation managedConv = entityManager.find(Conversation.class, conversation.getConversationId());
+
+        OffsetDateTime t1 = OffsetDateTime.of(2026, 12, 4, 11, 0, 0, 0, ZoneOffset.UTC);
+        Conversation saved = entityManager.persist(
+                new Conversation(ConversationType.SAVED, "SAVED:" + managedAlice.getUserId(), t1.minusHours(2)));
+        entityManager.persist(new ConversationParticipant(saved, managedAlice, t1));
+
+        Message parent = messageRepository.findTopByConversationConversationIdOrderByMessageIdDesc(
+                managedConv.getConversationId()).orElseThrow();
+        entityManager.persist(new Message(managedConv, managedBob, "Reply body", parent, null, t1));
+        entityManager.flush();
+        entityManager.clear();
+
+        List<Conversation> ordered = conversationRepository.findUserConversationsOrderByActivity(alice.getUserId());
+        assertThat(ordered).hasSize(2);
+        assertThat(ordered.get(0).getType()).isEqualTo(ConversationType.SAVED);
+
+        List<Message> page = messageRepository.findPageByConversationId(
+                conversation.getConversationId(), null, PageRequest.of(0, 1));
+        assertThat(page.get(0).getReplyToMessage()).isNotNull();
+        assertThat(page.get(0).getReplyToMessage().getSender().getFullName()).isEqualTo("Alice");
+    }
 }

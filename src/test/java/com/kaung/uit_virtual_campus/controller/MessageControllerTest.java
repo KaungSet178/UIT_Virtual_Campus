@@ -4,6 +4,7 @@ import com.kaung.uit_virtual_campus.dto.ConversationSummaryResponse;
 import com.kaung.uit_virtual_campus.dto.MessageContactResponse;
 import com.kaung.uit_virtual_campus.dto.MessagePageResponse;
 import com.kaung.uit_virtual_campus.dto.MessageResponse;
+import com.kaung.uit_virtual_campus.entity.ConversationType;
 import com.kaung.uit_virtual_campus.service.MessagingService;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -112,5 +113,34 @@ class MessageControllerTest {
         mockMvc.perform(get("/api/messages/unread-count"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.count").value(3));
+
+        when(messagingService.getOrCreateSavedConversation()).thenReturn(
+                new ConversationSummaryResponse(99L, ConversationType.SAVED, null, null, ts, null, 0L, null));
+        mockMvc.perform(post("/api/messages/saved"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.type").value("SAVED"));
+
+        when(messagingService.editMessage(eq(10L), eq(2L), any()))
+                .thenReturn(new MessageResponse(2L, 10L, senderId, "Edited!", null, null, ts, ts));
+        mockMvc.perform(patch("/api/messages/conversations/10/messages/2")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"body\":\"Edited!\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.body").value("Edited!"))
+                .andExpect(jsonPath("$.editedAt").exists());
+
+        when(messagingService.forwardMessage(any()))
+                .thenReturn(List.of(new MessageResponse(3L, 99L, senderId, "Hi", null, "Bob", ts, null)));
+        mockMvc.perform(post("/api/messages/forward")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "sourceConversationId": 10,
+                                  "sourceMessageId": 1,
+                                  "targetConversationIds": [99]
+                                }
+                                """))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$[0].forwardedFromName").value("Bob"));
     }
 }

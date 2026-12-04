@@ -34,16 +34,39 @@ public class Message {
     @Column(name = "body", nullable = false)
     private String body;
 
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "reply_to_message_id")
+    private Message replyToMessage;
+
+    @Column(name = "forwarded_from_name", length = 120)
+    private String forwardedFromName;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private OffsetDateTime createdAt;
+
+    @Column(name = "edited_at")
+    private OffsetDateTime editedAt;
 
     protected Message() {
     }
 
     public Message(Conversation conversation, User sender, String body, OffsetDateTime createdAt) {
+        this(conversation, sender, body, null, null, createdAt);
+    }
+
+    public Message(
+            Conversation conversation,
+            User sender,
+            String body,
+            Message replyToMessage,
+            String forwardedFromName,
+            OffsetDateTime createdAt
+    ) {
         this.conversation = conversation;
         this.sender = sender;
         this.body = body;
+        this.replyToMessage = replyToMessage;
+        this.forwardedFromName = forwardedFromName;
         this.createdAt = createdAt;
     }
 
@@ -63,8 +86,25 @@ public class Message {
         return body;
     }
 
+    public Message getReplyToMessage() {
+        return replyToMessage;
+    }
+
+    public String getForwardedFromName() {
+        return forwardedFromName;
+    }
+
     public OffsetDateTime getCreatedAt() {
         return createdAt;
+    }
+
+    public OffsetDateTime getEditedAt() {
+        return editedAt;
+    }
+
+    public void edit(String newBody, OffsetDateTime editedAt) {
+        this.body = newBody;
+        this.editedAt = editedAt;
     }
 
     @PrePersist

@@ -3,11 +3,14 @@ package com.kaung.uit_virtual_campus.service;
 import com.kaung.uit_virtual_campus.dto.AcademicGroupResponse;
 import com.kaung.uit_virtual_campus.dto.ConversationCreateRequest;
 import com.kaung.uit_virtual_campus.dto.ConversationSummaryResponse;
+import com.kaung.uit_virtual_campus.dto.EditMessageRequest;
+import com.kaung.uit_virtual_campus.dto.ForwardMessageRequest;
 import com.kaung.uit_virtual_campus.dto.MessageContactResponse;
 import com.kaung.uit_virtual_campus.dto.MessagePageResponse;
 import com.kaung.uit_virtual_campus.dto.MessageReadEvent;
 import com.kaung.uit_virtual_campus.dto.MessageResponse;
 import com.kaung.uit_virtual_campus.dto.MessageTypingEvent;
+import com.kaung.uit_virtual_campus.dto.ReplyPreviewResponse;
 import com.kaung.uit_virtual_campus.dto.SendMessageRequest;
 import com.kaung.uit_virtual_campus.entity.AcademicGroup;
 import com.kaung.uit_virtual_campus.entity.Conversation;
@@ -37,6 +40,8 @@ import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -50,10 +55,13 @@ public class MessagingService {
     private static final int DEFAULT_PAGE_SIZE = 40;
     private static final int MAX_PAGE_SIZE = 100;
     private static final int MAX_CONTACT_RESULTS = 25;
+    private static final int MAX_FORWARD_TARGETS = 5;
     private static final int PREVIEW_MAX_LENGTH = 160;
+    private static final int FORWARDED_NAME_MAX_LENGTH = 120;
     private static final int MAX_PARTICIPANT_CACHE_ENTRIES = 2_000;
     private static final int MAX_TYPING_COOLDOWN_ENTRIES = 5_000;
     private static final Duration TYPING_COOLDOWN = Duration.ofSeconds(2);
+    private static final String SAVED_KEY_PREFIX = "SAVED:";
 
     private final ConversationRepository conversationRepository;
     private final ConversationParticipantRepository participantRepository;
@@ -114,13 +122,41 @@ public class MessagingService {
                     participantsByConv.getOrDefault(conversation.getConversationId(), List.of());
             cacheParticipants(conversation.getConversationId(), participants);
             ConversationParticipant peer = findPeerParticipant(participants, currentUserId);
-            if (peer == null) {
+            if (conversation.getType() == ConversationType.DIRECT && peer == null) {
                 continue;
             }
             long unreadCount = unreadByConv.getOrDefault(conversation.getConversationId(), 0L);
             summaries.add(toSummaryResponse(conversation, peer, unreadCount));
         }
         return summaries;
+    }
+
+    @Transactional
+    public ConversationSummaryResponse getOrCreateSavedConversation() {
+        UUID currentUserId = currentUserService.getCurrentUserId();
+        String savedKey = SAVED_KEY_PREFIX + currentUserId;
+        Conversation existing = conversationRepository.findByDirectKey(savedKey).orElse(null);
+        if (existing != null) {
+            Map<Long, Long> unread = loadUnreadCounts(currentUserId, List.of(existing.getConversationId()));
+            long unreadCount = unread.getOrDefault(existing.getConversationId(), 0L);
+            return toSummaryResponse(existing, null, unreadCount);
+        }
+
+        User currentUser = userRepository.findWithRolesByUserId(currentUserId)
+                .orElseThrow(() -> new AuthenticatedUserNotFoundException(currentUserId));
+        if (!isStudentUser(currentUser)) {
+            throw new IllegalArgumentException("Saved messages are available for students only.");
+        }
+
+        OffsetDateTime now = OffsetDateTime.now(clock);
+        Conversation conversation = conversationRepository.save(
+                new Conversation(ConversationType.SAVED, savedKey, now)
+        );
+        ConversationParticipant selfParticipant = participantRepository.save(
+                new ConversationParticipant(conversation, currentUser, now)
+        );
+        cacheParticipants(conversation.getConversationId(), List.of(selfParticipant));
+        return toSummaryResponse(conversation, null, 0L);
     }
 
     @Transactional
@@ -199,16 +235,23 @@ public class MessagingService {
         }
 
         List<ConversationParticipant> participants = loadConversationParticipantsForMember(conversationId, currentUserId);
-        ConversationParticipant senderParticipant = participants.stream()
-                .filter(p -> p.getId().getUserId().equals(currentUserId))
-                .findFirst()
-                .orElseThrow(() -> new AccessDeniedException("You are not a participant in this conversation."));
+        ConversationParticipant senderParticipant = findParticipant(participants, currentUserId);
+
+        Message replyTo = null;
+        if (request.replyToMessageId() != null) {
+            replyTo = messageRepository.findByMessageIdAndConversationIdWithDetails(
+                            request.replyToMessageId(), conversationId)
+                    .orElseThrow(() -> new IllegalArgumentException(
+                            "Replied message was not found in this conversation."));
+        }
 
         Conversation conversation = senderParticipant.getConversation();
         User sender = senderParticipant.getUser();
         OffsetDateTime now = OffsetDateTime.now(clock);
 
-        Message saved = messageRepository.save(new Message(conversation, sender, trimmedBody, now));
+        Message saved = messageRepository.save(
+                new Message(conversation, sender, trimmedBody, replyTo, null, now)
+        );
         conversation.recordLatestMessage(currentUserId, buildPreview(trimmedBody), now);
         senderParticipant.markReadUpTo(saved.getMessageId(), now);
 
@@ -221,14 +264,116 @@ public class MessagingService {
     }
 
     @Transactional
+    public MessageResponse editMessage(Long conversationId, Long messageId, EditMessageRequest request) {
+        UUID currentUserId = currentUserService.getCurrentUserId();
+        String trimmedBody = request.body() == null ? "" : request.body().trim();
+        if (trimmedBody.isEmpty()) {
+            throw new IllegalArgumentException("Message body cannot be empty.");
+        }
+
+        List<ConversationParticipant> participants = loadConversationParticipantsForMember(conversationId, currentUserId);
+        Message message = messageRepository.findByMessageIdAndConversationIdWithDetails(messageId, conversationId)
+                .orElseThrow(() -> new ResourceNotFoundException("Message not found with id: " + messageId));
+
+        if (!message.getSender().getUserId().equals(currentUserId)) {
+            throw new AccessDeniedException("You can only edit your own messages.");
+        }
+
+        OffsetDateTime now = OffsetDateTime.now(clock);
+        message.edit(trimmedBody, now);
+
+        Conversation conversation = message.getConversation();
+        Message latest = messageRepository.findTopByConversationConversationIdOrderByMessageIdDesc(conversationId)
+                .orElse(null);
+        if (latest != null && latest.getMessageId().equals(messageId)) {
+            OffsetDateTime lastAt = conversation.getLastMessageAt() != null
+                    ? conversation.getLastMessageAt()
+                    : message.getCreatedAt();
+            conversation.recordLatestMessage(conversation.getLastSenderId(), buildPreview(trimmedBody), lastAt);
+        }
+
+        MessageResponse response = toMessageResponse(message);
+        List<UUID> recipientUserIds = participants.stream()
+                .map(p -> p.getId().getUserId())
+                .toList();
+        sendEventAfterCommit(recipientUserIds, "chat_message_edited", response);
+        return response;
+    }
+
+    @Transactional
+    public List<MessageResponse> forwardMessage(ForwardMessageRequest request) {
+        UUID currentUserId = currentUserService.getCurrentUserId();
+        Set<Long> targetConvIds = request.targetConversationIds() == null
+                ? Set.of()
+                : new LinkedHashSet<>(request.targetConversationIds());
+        Set<UUID> targetRecipientIds = request.targetRecipientUserIds() == null
+                ? Set.of()
+                : new LinkedHashSet<>(request.targetRecipientUserIds());
+
+        if (targetRecipientIds.contains(currentUserId)) {
+            throw new IllegalArgumentException("Use Saved Messages to forward a message to yourself.");
+        }
+        int totalRequested = targetConvIds.size() + targetRecipientIds.size();
+        if (totalRequested < 1) {
+            throw new IllegalArgumentException("Select at least one chat to forward to.");
+        }
+        if (totalRequested > MAX_FORWARD_TARGETS) {
+            throw new IllegalArgumentException(
+                    "You can forward a message to at most " + MAX_FORWARD_TARGETS + " chats at once.");
+        }
+
+        loadConversationParticipantsForMember(request.sourceConversationId(), currentUserId);
+        Message sourceMessage = messageRepository.findByMessageIdAndConversationIdWithDetails(
+                        request.sourceMessageId(), request.sourceConversationId())
+                .orElseThrow(() -> new ResourceNotFoundException(
+                        "Message not found with id: " + request.sourceMessageId()));
+
+        String forwardedFromName = resolveForwardedFromName(sourceMessage);
+        Map<Long, List<ConversationParticipant>> targets = new LinkedHashMap<>();
+
+        for (Long targetConvId : targetConvIds) {
+            targets.put(targetConvId, loadConversationParticipantsForMember(targetConvId, currentUserId));
+        }
+
+        for (UUID recipientId : targetRecipientIds) {
+            ConversationSummaryResponse summary = getOrCreateDirectConversation(
+                    new ConversationCreateRequest(recipientId));
+            targets.computeIfAbsent(summary.conversationId(),
+                    id -> participantRepository.findByConversationIdsWithUser(List.of(id)));
+        }
+
+        OffsetDateTime now = OffsetDateTime.now(clock);
+        List<MessageResponse> created = new ArrayList<>(targets.size());
+        String preview = buildPreview(sourceMessage.getBody());
+
+        for (List<ConversationParticipant> participants : targets.values()) {
+            ConversationParticipant senderParticipant = findParticipant(participants, currentUserId);
+            Conversation targetConversation = senderParticipant.getConversation();
+            User sender = senderParticipant.getUser();
+
+            Message saved = messageRepository.save(
+                    new Message(targetConversation, sender, sourceMessage.getBody(), null, forwardedFromName, now)
+            );
+            targetConversation.recordLatestMessage(currentUserId, preview, now);
+            senderParticipant.markReadUpTo(saved.getMessageId(), now);
+
+            MessageResponse response = toMessageResponse(saved);
+            created.add(response);
+
+            List<UUID> participantUserIds = participants.stream()
+                    .map(p -> p.getId().getUserId())
+                    .toList();
+            sendEventAfterCommit(participantUserIds, "chat_message", response);
+        }
+
+        return created;
+    }
+
+    @Transactional
     public void markConversationRead(Long conversationId) {
         UUID currentUserId = currentUserService.getCurrentUserId();
         List<ConversationParticipant> participants = loadConversationParticipantsForMember(conversationId, currentUserId);
-
-        ConversationParticipant caller = participants.stream()
-                .filter(p -> p.getId().getUserId().equals(currentUserId))
-                .findFirst()
-                .orElseThrow(() -> new AccessDeniedException("You are not a participant in this conversation."));
+        ConversationParticipant caller = findParticipant(participants, currentUserId);
 
         Message latest = messageRepository.findTopByConversationConversationIdOrderByMessageIdDesc(conversationId)
                 .orElse(null);
@@ -243,11 +388,15 @@ public class MessagingService {
         OffsetDateTime now = OffsetDateTime.now(clock);
         caller.markReadUpTo(latest.getMessageId(), now);
 
-        MessageReadEvent event = new MessageReadEvent(conversationId, currentUserId, latest.getMessageId(), now);
         List<UUID> peerIds = participants.stream()
                 .map(p -> p.getId().getUserId())
                 .filter(id -> !id.equals(currentUserId))
                 .toList();
+        if (peerIds.isEmpty()) {
+            return;
+        }
+
+        MessageReadEvent event = new MessageReadEvent(conversationId, currentUserId, latest.getMessageId(), now);
         sendEventAfterCommit(peerIds, "chat_read", event);
     }
 
@@ -306,6 +455,13 @@ public class MessagingService {
             throw new AccessDeniedException("You are not a participant in this conversation.");
         }
         return participants;
+    }
+
+    private ConversationParticipant findParticipant(List<ConversationParticipant> participants, UUID userId) {
+        return participants.stream()
+                .filter(p -> p.getId().getUserId().equals(userId))
+                .findFirst()
+                .orElseThrow(() -> new AccessDeniedException("You are not a participant in this conversation."));
     }
 
     private Map<Long, List<ConversationParticipant>> groupParticipants(List<Long> conversationIds) {
@@ -375,6 +531,7 @@ public class MessagingService {
     ) {
         return new ConversationSummaryResponse(
                 conversation.getConversationId(),
+                conversation.getType(),
                 peer == null ? null : toContactResponse(peer.getUser()),
                 conversation.getLastMessagePreview(),
                 conversation.getLastMessageAt(),
@@ -409,8 +566,44 @@ public class MessagingService {
                 message.getConversation().getConversationId(),
                 message.getSender().getUserId(),
                 message.getBody(),
-                message.getCreatedAt()
+                toReplyPreview(message.getReplyToMessage()),
+                message.getForwardedFromName(),
+                message.getCreatedAt(),
+                message.getEditedAt()
         );
+    }
+
+    private ReplyPreviewResponse toReplyPreview(Message replyTo) {
+        if (replyTo == null) {
+            return null;
+        }
+        return new ReplyPreviewResponse(
+                replyTo.getMessageId(),
+                replyTo.getSender().getUserId(),
+                resolveDisplayName(replyTo.getSender()),
+                buildPreview(replyTo.getBody())
+        );
+    }
+
+    private String resolveForwardedFromName(Message sourceMessage) {
+        String name = StringUtils.hasText(sourceMessage.getForwardedFromName())
+                ? sourceMessage.getForwardedFromName().trim()
+                : resolveDisplayName(sourceMessage.getSender());
+        if (name.length() <= FORWARDED_NAME_MAX_LENGTH) {
+            return name;
+        }
+        return name.substring(0, FORWARDED_NAME_MAX_LENGTH - 1) + "…";
+    }
+
+    private String resolveDisplayName(User user) {
+        if (StringUtils.hasText(user.getFullName())) {
+            return user.getFullName().trim();
+        }
+        StudentProfile profile = user.getStudentProfile();
+        if (profile != null && StringUtils.hasText(profile.getStudentNumber())) {
+            return profile.getStudentNumber().trim();
+        }
+        return "UIT Student";
     }
 
     private boolean isStudentUser(User user) {

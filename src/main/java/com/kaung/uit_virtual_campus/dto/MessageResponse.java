@@ -8,6 +8,12 @@ public record MessageResponse(
         Long conversationId,
         UUID senderId,
         String body,
-        OffsetDateTime createdAt
+        ReplyPreviewResponse replyTo,
+        String forwardedFromName,
+        OffsetDateTime createdAt,
+        OffsetDateTime editedAt
 ) {
+    public MessageResponse(Long messageId, Long conversationId, UUID senderId, String body, OffsetDateTime createdAt) {
+        this(messageId, conversationId, senderId, body, null, null, createdAt, null);
+    }
 }

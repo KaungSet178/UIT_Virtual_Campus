@@ -2,6 +2,8 @@ package com.kaung.uit_virtual_campus.controller;
 
 import com.kaung.uit_virtual_campus.dto.ConversationCreateRequest;
 import com.kaung.uit_virtual_campus.dto.ConversationSummaryResponse;
+import com.kaung.uit_virtual_campus.dto.EditMessageRequest;
+import com.kaung.uit_virtual_campus.dto.ForwardMessageRequest;
 import com.kaung.uit_virtual_campus.dto.MessageContactResponse;
 import com.kaung.uit_virtual_campus.dto.MessagePageResponse;
 import com.kaung.uit_virtual_campus.dto.MessageResponse;
@@ -44,6 +46,11 @@ public class MessageController {
         return messagingService.getConversations();
     }
 
+    @PostMapping("/saved")
+    public ConversationSummaryResponse getOrCreateSavedConversation() {
+        return messagingService.getOrCreateSavedConversation();
+    }
+
     @PostMapping("/conversations")
     public ConversationSummaryResponse createOrGetDirectConversation(
             @Valid @RequestBody ConversationCreateRequest request
@@ -67,6 +74,21 @@ public class MessageController {
             @Valid @RequestBody SendMessageRequest request
     ) {
         return messagingService.sendMessage(conversationId, request);
+    }
+
+    @PatchMapping("/conversations/{conversationId}/messages/{messageId}")
+    public MessageResponse editMessage(
+            @PathVariable Long conversationId,
+            @PathVariable Long messageId,
+            @Valid @RequestBody EditMessageRequest request
+    ) {
+        return messagingService.editMessage(conversationId, messageId, request);
+    }
+
+    @PostMapping("/forward")
+    @ResponseStatus(HttpStatus.CREATED)
+    public List<MessageResponse> forwardMessage(@Valid @RequestBody ForwardMessageRequest request) {
+        return messagingService.forwardMessage(request);
     }
 
     @PatchMapping("/conversations/{conversationId}/read")

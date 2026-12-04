@@ -2,6 +2,8 @@ package com.kaung.uit_virtual_campus.service;
 
 import com.kaung.uit_virtual_campus.dto.ConversationCreateRequest;
 import com.kaung.uit_virtual_campus.dto.ConversationSummaryResponse;
+import com.kaung.uit_virtual_campus.dto.EditMessageRequest;
+import com.kaung.uit_virtual_campus.dto.ForwardMessageRequest;
 import com.kaung.uit_virtual_campus.dto.MessagePageResponse;
 import com.kaung.uit_virtual_campus.dto.MessageResponse;
 import com.kaung.uit_virtual_campus.dto.SendMessageRequest;
@@ -250,5 +252,120 @@ class MessagingServiceTest {
         assertThat(messagingService.searchContacts(null)).hasSize(1);
         assertThat(messagingService.searchContacts("   ")).hasSize(1);
         verify(userRepository, times(2)).findMessageContacts(eq(alice.getUserId()), eq(""), any());
+    }
+
+    @Test
+    @DisplayName("Supports replying to a message in the same conversation and rejects cross-chat replies")
+    void replyValidation() {
+        OffsetDateTime t0 = OffsetDateTime.now(clock);
+        Conversation conv = new Conversation(ConversationType.DIRECT, "k", t0);
+        ReflectionTestUtils.setField(conv, "conversationId", 10L);
+        ConversationParticipant p1 = new ConversationParticipant(conv, alice, t0);
+        ConversationParticipant p2 = new ConversationParticipant(conv, bob, t0);
+        Message target = new Message(conv, bob, "Original question", t0);
+        ReflectionTestUtils.setField(target, "messageId", 40L);
+
+        when(currentUserService.getCurrentUserId()).thenReturn(alice.getUserId());
+        when(participantRepository.findByConversationIdsWithUser(List.of(10L))).thenReturn(List.of(p1, p2));
+        when(messageRepository.findByMessageIdAndConversationIdWithDetails(40L, 10L)).thenReturn(Optional.of(target));
+        when(messageRepository.findByMessageIdAndConversationIdWithDetails(999L, 10L)).thenReturn(Optional.empty());
+        when(messageRepository.save(any(Message.class))).thenAnswer(invocation -> {
+            Message saved = invocation.getArgument(0);
+            ReflectionTestUtils.setField(saved, "messageId", 41L);
+            return saved;
+        });
+
+        MessageResponse reply = messagingService.sendMessage(10L, new SendMessageRequest("Reply text", 40L));
+        assertThat(reply.replyTo()).isNotNull();
+        assertThat(reply.replyTo().messageId()).isEqualTo(40L);
+        assertThat(reply.replyTo().senderName()).isEqualTo("Bob");
+        assertThat(reply.replyTo().bodyPreview()).isEqualTo("Original question");
+
+        assertThatThrownBy(() -> messagingService.sendMessage(10L, new SendMessageRequest("Bad reply", 999L)))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    @DisplayName("Allows editing own message anytime and forbids editing peer message")
+    void editOwnMessageAndForbidPeerEdit() {
+        OffsetDateTime t0 = OffsetDateTime.now(clock);
+        Conversation conv = new Conversation(ConversationType.DIRECT, "k", t0);
+        ReflectionTestUtils.setField(conv, "conversationId", 10L);
+        conv.recordLatestMessage(alice.getUserId(), "Old text", t0);
+        ConversationParticipant p1 = new ConversationParticipant(conv, alice, t0);
+        ConversationParticipant p2 = new ConversationParticipant(conv, bob, t0);
+
+        Message ownMessage = new Message(conv, alice, "Old text", t0);
+        ReflectionTestUtils.setField(ownMessage, "messageId", 70L);
+        Message peerMessage = new Message(conv, bob, "Bob text", t0);
+        ReflectionTestUtils.setField(peerMessage, "messageId", 71L);
+
+        when(currentUserService.getCurrentUserId()).thenReturn(alice.getUserId());
+        when(participantRepository.findByConversationIdsWithUser(List.of(10L))).thenReturn(List.of(p1, p2));
+        when(messageRepository.findByMessageIdAndConversationIdWithDetails(70L, 10L))
+                .thenReturn(Optional.of(ownMessage));
+        when(messageRepository.findByMessageIdAndConversationIdWithDetails(71L, 10L))
+                .thenReturn(Optional.of(peerMessage));
+        when(messageRepository.findTopByConversationConversationIdOrderByMessageIdDesc(10L))
+                .thenReturn(Optional.of(ownMessage));
+
+        MessageResponse edited = messagingService.editMessage(10L, 70L, new EditMessageRequest("  Updated text  "));
+        assertThat(edited.body()).isEqualTo("Updated text");
+        assertThat(edited.editedAt()).isEqualTo(t0);
+        assertThat(conv.getLastMessagePreview()).isEqualTo("Updated text");
+        verify(sseService).sendEvent(eq(bob.getUserId()), eq("chat_message_edited"), eq(edited));
+
+        assertThatThrownBy(() -> messagingService.editMessage(10L, 71L, new EditMessageRequest("Hack")))
+                .isInstanceOf(AccessDeniedException.class);
+    }
+
+    @Test
+    @DisplayName("Creates Saved Messages thread and forwards messages with sender attribution")
+    void savedAndForwardMessages() {
+        OffsetDateTime t0 = OffsetDateTime.now(clock);
+        when(currentUserService.getCurrentUserId()).thenReturn(alice.getUserId());
+        when(userRepository.findWithRolesByUserId(alice.getUserId())).thenReturn(Optional.of(alice));
+        when(conversationRepository.findByDirectKey("SAVED:" + alice.getUserId())).thenReturn(Optional.empty());
+        when(conversationRepository.save(any(Conversation.class))).thenAnswer(invocation -> {
+            Conversation saved = invocation.getArgument(0);
+            ReflectionTestUtils.setField(saved, "conversationId", 100L);
+            return saved;
+        });
+        when(participantRepository.save(any(ConversationParticipant.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        ConversationSummaryResponse savedSummary = messagingService.getOrCreateSavedConversation();
+        assertThat(savedSummary.type()).isEqualTo(ConversationType.SAVED);
+        assertThat(savedSummary.peer()).isNull();
+
+        Conversation sourceConv = new Conversation(ConversationType.DIRECT, "k", t0);
+        ReflectionTestUtils.setField(sourceConv, "conversationId", 10L);
+        ConversationParticipant sp1 = new ConversationParticipant(sourceConv, alice, t0);
+        ConversationParticipant sp2 = new ConversationParticipant(sourceConv, bob, t0);
+        Message sourceMsg = new Message(sourceConv, bob, "Important note", t0);
+        ReflectionTestUtils.setField(sourceMsg, "messageId", 5L);
+
+        Conversation savedConv = new Conversation(ConversationType.SAVED, "SAVED:" + alice.getUserId(), t0);
+        ReflectionTestUtils.setField(savedConv, "conversationId", 100L);
+        ConversationParticipant savedP = new ConversationParticipant(savedConv, alice, t0);
+
+        when(participantRepository.findByConversationIdsWithUser(List.of(10L))).thenReturn(List.of(sp1, sp2));
+        when(participantRepository.findByConversationIdsWithUser(List.of(100L))).thenReturn(List.of(savedP));
+        when(messageRepository.findByMessageIdAndConversationIdWithDetails(5L, 10L)).thenReturn(Optional.of(sourceMsg));
+        when(messageRepository.save(any(Message.class))).thenAnswer(invocation -> {
+            Message m = invocation.getArgument(0);
+            ReflectionTestUtils.setField(m, "messageId", 90L);
+            return m;
+        });
+
+        List<MessageResponse> forwarded = messagingService.forwardMessage(
+                new ForwardMessageRequest(10L, 5L, List.of(100L), List.of()));
+        assertThat(forwarded).hasSize(1);
+        assertThat(forwarded.get(0).forwardedFromName()).isEqualTo("Bob");
+        assertThat(forwarded.get(0).body()).isEqualTo("Important note");
+
+        assertThatThrownBy(() -> messagingService.forwardMessage(
+                new ForwardMessageRequest(10L, 5L, List.of(1L, 2L, 3L, 4L, 5L, 6L), List.of())))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 }

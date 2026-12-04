@@ -6,6 +6,10 @@ import jakarta.validation.constraints.Size;
 public record SendMessageRequest(
         @NotBlank(message = "Message body cannot be empty")
         @Size(max = 2000, message = "Message body cannot exceed 2000 characters")
-        String body
+        String body,
+        Long replyToMessageId
 ) {
+    public SendMessageRequest(String body) {
+        this(body, null);
+    }
 }
