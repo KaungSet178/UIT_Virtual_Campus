@@ -1,6 +1,7 @@
 package com.kaung.uit_virtual_campus.repository;
 
 import com.kaung.uit_virtual_campus.entity.User;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
@@ -47,5 +48,31 @@ public interface UserRepository extends JpaRepository<User, UUID> {
             @Param("year") Short year,
             @Param("academicGroupId") Long academicGroupId,
             @Param("department") String department
+    );
+
+    @Query("""
+            SELECT u FROM User u
+            JOIN FETCH u.studentProfile sp
+            LEFT JOIN FETCH sp.academicGroup ag
+            WHERE u.userId <> :currentUserId
+              AND EXISTS (
+                  SELECT 1 FROM u.roles r
+                  WHERE UPPER(r.roleName) IN ('STUDENT', 'CLUB_LEADER')
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM u.roles adminRole
+                  WHERE UPPER(adminRole.roleName) = 'ADMIN'
+              )
+              AND (
+                  :query IS NULL
+                  OR LOWER(COALESCE(u.fullName, '')) LIKE LOWER(CONCAT('%', :query, '%'))
+                  OR LOWER(COALESCE(sp.studentNumber, '')) LIKE LOWER(CONCAT('%', :query, '%'))
+              )
+            ORDER BY COALESCE(u.fullName, sp.studentNumber) ASC, u.userId ASC
+            """)
+    List<User> findMessageContacts(
+            @Param("currentUserId") UUID currentUserId,
+            @Param("query") String query,
+            Pageable pageable
     );
 }

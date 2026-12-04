@@ -14,29 +14,49 @@ import java.util.concurrent.CopyOnWriteArrayList;
 public class NotificationSseService {
 
     private static final long TIMEOUT_MILLIS = 30L * 60L * 1000L;
+    private static final int MAX_EMITTERS_PER_USER = 5;
 
     private final ConcurrentHashMap<UUID, CopyOnWriteArrayList<SseEmitter>> emitters = new ConcurrentHashMap<>();
 
     public SseEmitter subscribe(UUID userId) {
         SseEmitter emitter = new SseEmitter(TIMEOUT_MILLIS);
-        emitters.computeIfAbsent(userId, ignored -> new CopyOnWriteArrayList<>()).add(emitter);
+        CopyOnWriteArrayList<SseEmitter> userEmitters =
+                emitters.computeIfAbsent(userId, ignored -> new CopyOnWriteArrayList<>());
+        userEmitters.add(emitter);
+        while (userEmitters.size() > MAX_EMITTERS_PER_USER) {
+            SseEmitter oldest = userEmitters.remove(0);
+            try {
+                oldest.complete();
+            } catch (IllegalStateException ignored) {
+                // Already completed.
+            }
+        }
 
         emitter.onCompletion(() -> removeEmitter(userId, emitter));
         emitter.onTimeout(() -> removeEmitter(userId, emitter));
         emitter.onError(ignored -> removeEmitter(userId, emitter));
 
-        sendEvent(userId, emitter, SseEmitter.event().name("connected").data("ok"));
+        sendRawEvent(userId, emitter, SseEmitter.event().name("connected").data("ok"));
         return emitter;
     }
 
+    public boolean isOnline(UUID userId) {
+        CopyOnWriteArrayList<SseEmitter> userEmitters = emitters.get(userId);
+        return userEmitters != null && !userEmitters.isEmpty();
+    }
+
     public void send(UUID userId, NotificationResponse notification) {
+        sendEvent(userId, "notification", notification);
+    }
+
+    public void sendEvent(UUID userId, String eventName, Object payload) {
         CopyOnWriteArrayList<SseEmitter> userEmitters = emitters.get(userId);
         if (userEmitters == null) {
             return;
         }
 
         for (SseEmitter emitter : userEmitters) {
-            sendEvent(userId, emitter, SseEmitter.event().name("notification").data(notification));
+            sendRawEvent(userId, emitter, SseEmitter.event().name(eventName).data(payload));
         }
     }
 
@@ -44,12 +64,12 @@ public class NotificationSseService {
     public void heartbeat() {
         emitters.forEach((userId, userEmitters) -> {
             for (SseEmitter emitter : userEmitters) {
-                sendEvent(userId, emitter, SseEmitter.event().name("heartbeat").data("keepalive"));
+                sendRawEvent(userId, emitter, SseEmitter.event().name("heartbeat").data("keepalive"));
             }
         });
     }
 
-    private void sendEvent(UUID userId, SseEmitter emitter, SseEmitter.SseEventBuilder event) {
+    private void sendRawEvent(UUID userId, SseEmitter emitter, SseEmitter.SseEventBuilder event) {
         try {
             emitter.send(event);
         } catch (IOException | IllegalStateException exception) {

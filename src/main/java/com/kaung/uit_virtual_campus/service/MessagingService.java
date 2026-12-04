@@ -1,0 +1,448 @@
+package com.kaung.uit_virtual_campus.service;
+
+import com.kaung.uit_virtual_campus.dto.AcademicGroupResponse;
+import com.kaung.uit_virtual_campus.dto.ConversationCreateRequest;
+import com.kaung.uit_virtual_campus.dto.ConversationSummaryResponse;
+import com.kaung.uit_virtual_campus.dto.MessageContactResponse;
+import com.kaung.uit_virtual_campus.dto.MessagePageResponse;
+import com.kaung.uit_virtual_campus.dto.MessageReadEvent;
+import com.kaung.uit_virtual_campus.dto.MessageResponse;
+import com.kaung.uit_virtual_campus.dto.MessageTypingEvent;
+import com.kaung.uit_virtual_campus.dto.SendMessageRequest;
+import com.kaung.uit_virtual_campus.entity.AcademicGroup;
+import com.kaung.uit_virtual_campus.entity.Conversation;
+import com.kaung.uit_virtual_campus.entity.ConversationParticipant;
+import com.kaung.uit_virtual_campus.entity.ConversationType;
+import com.kaung.uit_virtual_campus.entity.Message;
+import com.kaung.uit_virtual_campus.entity.StudentProfile;
+import com.kaung.uit_virtual_campus.entity.User;
+import com.kaung.uit_virtual_campus.exception.AuthenticatedUserNotFoundException;
+import com.kaung.uit_virtual_campus.exception.ResourceNotFoundException;
+import com.kaung.uit_virtual_campus.repository.ConversationParticipantRepository;
+import com.kaung.uit_virtual_campus.repository.ConversationRepository;
+import com.kaung.uit_virtual_campus.repository.MessageRepository;
+import com.kaung.uit_virtual_campus.repository.UserRepository;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.util.StringUtils;
+
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+
+@Service
+public class MessagingService {
+
+    private static final int DEFAULT_PAGE_SIZE = 40;
+    private static final int MAX_PAGE_SIZE = 100;
+    private static final int MAX_CONTACT_RESULTS = 25;
+    private static final int PREVIEW_MAX_LENGTH = 160;
+    private static final int MAX_PARTICIPANT_CACHE_ENTRIES = 2_000;
+    private static final int MAX_TYPING_COOLDOWN_ENTRIES = 5_000;
+    private static final Duration TYPING_COOLDOWN = Duration.ofSeconds(2);
+
+    private final ConversationRepository conversationRepository;
+    private final ConversationParticipantRepository participantRepository;
+    private final MessageRepository messageRepository;
+    private final UserRepository userRepository;
+    private final CurrentUserService currentUserService;
+    private final NotificationSseService sseService;
+    private final Clock clock;
+
+    private final ConcurrentHashMap<Long, Set<UUID>> participantCache = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<TypingKey, Instant> typingCooldowns = new ConcurrentHashMap<>();
+
+    public MessagingService(
+            ConversationRepository conversationRepository,
+            ConversationParticipantRepository participantRepository,
+            MessageRepository messageRepository,
+            UserRepository userRepository,
+            CurrentUserService currentUserService,
+            NotificationSseService sseService,
+            Clock clock
+    ) {
+        this.conversationRepository = conversationRepository;
+        this.participantRepository = participantRepository;
+        this.messageRepository = messageRepository;
+        this.userRepository = userRepository;
+        this.currentUserService = currentUserService;
+        this.sseService = sseService;
+        this.clock = clock;
+    }
+
+    @Transactional(readOnly = true)
+    public List<MessageContactResponse> searchContacts(String query) {
+        UUID currentUserId = currentUserService.getCurrentUserId();
+        String normalized = StringUtils.hasText(query) ? query.trim() : null;
+        return userRepository.findMessageContacts(currentUserId, normalized, PageRequest.of(0, MAX_CONTACT_RESULTS))
+                .stream()
+                .map(this::toContactResponse)
+                .toList();
+    }
+
+    @Transactional(readOnly = true)
+    public List<ConversationSummaryResponse> getConversations() {
+        UUID currentUserId = currentUserService.getCurrentUserId();
+        List<Conversation> conversations = conversationRepository.findUserConversationsOrderByActivity(currentUserId);
+        if (conversations.isEmpty()) {
+            return List.of();
+        }
+
+        List<Long> conversationIds = conversations.stream()
+                .map(Conversation::getConversationId)
+                .toList();
+        Map<Long, List<ConversationParticipant>> participantsByConv = groupParticipants(conversationIds);
+        Map<Long, Long> unreadByConv = loadUnreadCounts(currentUserId, conversationIds);
+
+        List<ConversationSummaryResponse> summaries = new ArrayList<>(conversations.size());
+        for (Conversation conversation : conversations) {
+            List<ConversationParticipant> participants =
+                    participantsByConv.getOrDefault(conversation.getConversationId(), List.of());
+            cacheParticipants(conversation.getConversationId(), participants);
+            ConversationParticipant peer = findPeerParticipant(participants, currentUserId);
+            if (peer == null) {
+                continue;
+            }
+            long unreadCount = unreadByConv.getOrDefault(conversation.getConversationId(), 0L);
+            summaries.add(toSummaryResponse(conversation, peer, unreadCount));
+        }
+        return summaries;
+    }
+
+    @Transactional
+    public ConversationSummaryResponse getOrCreateDirectConversation(ConversationCreateRequest request) {
+        UUID currentUserId = currentUserService.getCurrentUserId();
+        UUID recipientId = request.recipientUserId();
+        if (currentUserId.equals(recipientId)) {
+            throw new IllegalArgumentException("You cannot start a conversation with yourself.");
+        }
+
+        User currentUser = userRepository.findWithRolesByUserId(currentUserId)
+                .orElseThrow(() -> new AuthenticatedUserNotFoundException(currentUserId));
+        User recipient = userRepository.findWithRolesByUserId(recipientId)
+                .orElseThrow(() -> new ResourceNotFoundException("Student not found with id: " + recipientId));
+
+        if (!isStudentUser(currentUser) || !isStudentUser(recipient)) {
+            throw new IllegalArgumentException("Messages can only be exchanged between students.");
+        }
+
+        String directKey = buildDirectKey(currentUserId, recipientId);
+        Conversation existing = conversationRepository.findByDirectKey(directKey).orElse(null);
+        if (existing != null) {
+            List<ConversationParticipant> participants =
+                    participantRepository.findByConversationIdsWithUser(List.of(existing.getConversationId()));
+            cacheParticipants(existing.getConversationId(), participants);
+            ConversationParticipant peer = findPeerParticipant(participants, currentUserId);
+            Map<Long, Long> unread = loadUnreadCounts(currentUserId, List.of(existing.getConversationId()));
+            long unreadCount = unread.getOrDefault(existing.getConversationId(), 0L);
+            return toSummaryResponse(existing, peer, unreadCount);
+        }
+
+        OffsetDateTime now = OffsetDateTime.now(clock);
+        Conversation conversation = conversationRepository.save(
+                new Conversation(ConversationType.DIRECT, directKey, now)
+        );
+        ConversationParticipant currentParticipant = participantRepository.save(
+                new ConversationParticipant(conversation, currentUser, now)
+        );
+        ConversationParticipant peerParticipant = participantRepository.save(
+                new ConversationParticipant(conversation, recipient, now)
+        );
+        cacheParticipants(conversation.getConversationId(), List.of(currentParticipant, peerParticipant));
+
+        return toSummaryResponse(conversation, peerParticipant, 0L);
+    }
+
+    @Transactional(readOnly = true)
+    public MessagePageResponse getMessages(Long conversationId, Long beforeId, Integer limit) {
+        UUID currentUserId = currentUserService.getCurrentUserId();
+        loadConversationParticipantsForMember(conversationId, currentUserId);
+
+        int pageSize = clampPageSize(limit);
+        List<Message> rows = messageRepository.findPageByConversationId(
+                conversationId,
+                beforeId,
+                PageRequest.of(0, pageSize + 1)
+        );
+
+        boolean hasMore = rows.size() > pageSize;
+        List<Message> trimmed = hasMore ? new ArrayList<>(rows.subList(0, pageSize)) : new ArrayList<>(rows);
+        Collections.reverse(trimmed);
+
+        List<MessageResponse> messages = trimmed.stream()
+                .map(this::toMessageResponse)
+                .toList();
+        Long nextBeforeId = hasMore && !messages.isEmpty() ? messages.get(0).messageId() : null;
+        return new MessagePageResponse(messages, hasMore, nextBeforeId);
+    }
+
+    @Transactional
+    public MessageResponse sendMessage(Long conversationId, SendMessageRequest request) {
+        UUID currentUserId = currentUserService.getCurrentUserId();
+        String trimmedBody = request.body() == null ? "" : request.body().trim();
+        if (trimmedBody.isEmpty()) {
+            throw new IllegalArgumentException("Message body cannot be empty.");
+        }
+
+        List<ConversationParticipant> participants = loadConversationParticipantsForMember(conversationId, currentUserId);
+        ConversationParticipant senderParticipant = participants.stream()
+                .filter(p -> p.getId().getUserId().equals(currentUserId))
+                .findFirst()
+                .orElseThrow(() -> new AccessDeniedException("You are not a participant in this conversation."));
+
+        Conversation conversation = senderParticipant.getConversation();
+        User sender = senderParticipant.getUser();
+        OffsetDateTime now = OffsetDateTime.now(clock);
+
+        Message saved = messageRepository.save(new Message(conversation, sender, trimmedBody, now));
+        conversation.recordLatestMessage(currentUserId, buildPreview(trimmedBody), now);
+        senderParticipant.markReadUpTo(saved.getMessageId(), now);
+
+        MessageResponse response = toMessageResponse(saved);
+        List<UUID> recipientUserIds = participants.stream()
+                .map(p -> p.getId().getUserId())
+                .toList();
+        sendEventAfterCommit(recipientUserIds, "chat_message", response);
+        return response;
+    }
+
+    @Transactional
+    public void markConversationRead(Long conversationId) {
+        UUID currentUserId = currentUserService.getCurrentUserId();
+        List<ConversationParticipant> participants = loadConversationParticipantsForMember(conversationId, currentUserId);
+
+        ConversationParticipant caller = participants.stream()
+                .filter(p -> p.getId().getUserId().equals(currentUserId))
+                .findFirst()
+                .orElseThrow(() -> new AccessDeniedException("You are not a participant in this conversation."));
+
+        Message latest = messageRepository.findTopByConversationConversationIdOrderByMessageIdDesc(conversationId)
+                .orElse(null);
+        if (latest == null) {
+            return;
+        }
+        Long previousReadId = caller.getLastReadMessageId();
+        if (previousReadId != null && latest.getMessageId() <= previousReadId) {
+            return;
+        }
+
+        OffsetDateTime now = OffsetDateTime.now(clock);
+        caller.markReadUpTo(latest.getMessageId(), now);
+
+        MessageReadEvent event = new MessageReadEvent(conversationId, currentUserId, latest.getMessageId(), now);
+        List<UUID> peerIds = participants.stream()
+                .map(p -> p.getId().getUserId())
+                .filter(id -> !id.equals(currentUserId))
+                .toList();
+        sendEventAfterCommit(peerIds, "chat_read", event);
+    }
+
+    /**
+     * Intentionally non-transactional so typing indicator pings hit zero DB connections on cache hits.
+     */
+    public void notifyTyping(Long conversationId) {
+        UUID currentUserId = currentUserService.getCurrentUserId();
+        Set<UUID> participants = participantCache.get(conversationId);
+        if (participants == null) {
+            List<UUID> loaded = participantRepository.findUserIdsByConversationId(conversationId);
+            if (loaded.isEmpty()) {
+                throw new ResourceNotFoundException("Conversation not found with id: " + conversationId);
+            }
+            participants = Set.copyOf(loaded);
+            putParticipantCache(conversationId, participants);
+        }
+
+        if (!participants.contains(currentUserId)) {
+            throw new AccessDeniedException("You are not a participant in this conversation.");
+        }
+
+        Instant now = clock.instant();
+        TypingKey key = new TypingKey(conversationId, currentUserId);
+        Instant lastSent = typingCooldowns.get(key);
+        if (lastSent != null && Duration.between(lastSent, now).compareTo(TYPING_COOLDOWN) < 0) {
+            return;
+        }
+        if (typingCooldowns.size() >= MAX_TYPING_COOLDOWN_ENTRIES) {
+            typingCooldowns.clear();
+        }
+        typingCooldowns.put(key, now);
+
+        MessageTypingEvent event = new MessageTypingEvent(conversationId, currentUserId);
+        for (UUID participantId : participants) {
+            if (!participantId.equals(currentUserId) && sseService.isOnline(participantId)) {
+                sseService.sendEvent(participantId, "chat_typing", event);
+            }
+        }
+    }
+
+    @Transactional(readOnly = true)
+    public long getTotalUnreadCount() {
+        return messageRepository.countTotalUnread(currentUserService.getCurrentUserId());
+    }
+
+    private List<ConversationParticipant> loadConversationParticipantsForMember(Long conversationId, UUID userId) {
+        List<ConversationParticipant> participants =
+                participantRepository.findByConversationIdsWithUser(List.of(conversationId));
+        if (participants.isEmpty()) {
+            throw new ResourceNotFoundException("Conversation not found with id: " + conversationId);
+        }
+        cacheParticipants(conversationId, participants);
+        boolean isMember = participants.stream().anyMatch(p -> p.getId().getUserId().equals(userId));
+        if (!isMember) {
+            throw new AccessDeniedException("You are not a participant in this conversation.");
+        }
+        return participants;
+    }
+
+    private Map<Long, List<ConversationParticipant>> groupParticipants(List<Long> conversationIds) {
+        Map<Long, List<ConversationParticipant>> grouped = new HashMap<>();
+        for (ConversationParticipant participant : participantRepository.findByConversationIdsWithUser(conversationIds)) {
+            grouped.computeIfAbsent(participant.getId().getConversationId(), ignored -> new ArrayList<>())
+                    .add(participant);
+        }
+        return grouped;
+    }
+
+    private Map<Long, Long> loadUnreadCounts(UUID userId, List<Long> conversationIds) {
+        Map<Long, Long> counts = new HashMap<>();
+        for (Object[] row : messageRepository.countUnreadByConversationIds(userId, conversationIds)) {
+            Long convId = (Long) row[0];
+            Long count = (Long) row[1];
+            counts.put(convId, count);
+        }
+        return counts;
+    }
+
+    private ConversationParticipant findPeerParticipant(List<ConversationParticipant> participants, UUID currentUserId) {
+        return participants.stream()
+                .filter(p -> !p.getId().getUserId().equals(currentUserId))
+                .findFirst()
+                .orElse(null);
+    }
+
+    private void cacheParticipants(Long conversationId, List<ConversationParticipant> participants) {
+        if (participants.isEmpty()) {
+            return;
+        }
+        Set<UUID> userIds = participants.stream()
+                .map(p -> p.getId().getUserId())
+                .collect(java.util.stream.Collectors.toUnmodifiableSet());
+        putParticipantCache(conversationId, userIds);
+    }
+
+    private void putParticipantCache(Long conversationId, Set<UUID> userIds) {
+        if (participantCache.size() >= MAX_PARTICIPANT_CACHE_ENTRIES) {
+            participantCache.clear();
+        }
+        participantCache.put(conversationId, userIds);
+    }
+
+    private void sendEventAfterCommit(List<UUID> recipientUserIds, String eventName, Object payload) {
+        if (recipientUserIds.isEmpty()) {
+            return;
+        }
+        if (!TransactionSynchronizationManager.isActualTransactionActive()) {
+            recipientUserIds.forEach(userId -> sseService.sendEvent(userId, eventName, payload));
+            return;
+        }
+        List<UUID> targets = List.copyOf(recipientUserIds);
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                targets.forEach(userId -> sseService.sendEvent(userId, eventName, payload));
+            }
+        });
+    }
+
+    private ConversationSummaryResponse toSummaryResponse(
+            Conversation conversation,
+            ConversationParticipant peer,
+            long unreadCount
+    ) {
+        return new ConversationSummaryResponse(
+                conversation.getConversationId(),
+                peer == null ? null : toContactResponse(peer.getUser()),
+                conversation.getLastMessagePreview(),
+                conversation.getLastMessageAt(),
+                conversation.getLastSenderId(),
+                unreadCount,
+                peer == null ? null : peer.getLastReadMessageId()
+        );
+    }
+
+    private MessageContactResponse toContactResponse(User user) {
+        StudentProfile profile = user.getStudentProfile();
+        AcademicGroup group = profile == null ? null : profile.getAcademicGroup();
+        return new MessageContactResponse(
+                user.getUserId(),
+                user.getFullName(),
+                user.getProfileImage(),
+                profile == null ? null : profile.getStudentNumber(),
+                group == null ? null : new AcademicGroupResponse(
+                        group.getGroupId(),
+                        group.getYear(),
+                        group.getGroupType(),
+                        group.getSectionName(),
+                        group.getDepartment(),
+                        group.getMajor()
+                )
+        );
+    }
+
+    private MessageResponse toMessageResponse(Message message) {
+        return new MessageResponse(
+                message.getMessageId(),
+                message.getConversation().getConversationId(),
+                message.getSender().getUserId(),
+                message.getBody(),
+                message.getCreatedAt()
+        );
+    }
+
+    private boolean isStudentUser(User user) {
+        boolean hasStudentRole = user.getRoles().stream()
+                .map(role -> role.getRoleName().toUpperCase(Locale.ROOT))
+                .anyMatch(name -> "STUDENT".equals(name) || "CLUB_LEADER".equals(name));
+        boolean hasAdminRole = user.getRoles().stream()
+                .anyMatch(role -> "ADMIN".equals(role.getRoleName().toUpperCase(Locale.ROOT)));
+        return hasStudentRole && !hasAdminRole;
+    }
+
+    private String buildDirectKey(UUID first, UUID second) {
+        String a = first.toString();
+        String b = second.toString();
+        return a.compareTo(b) <= 0 ? a + ":" + b : b + ":" + a;
+    }
+
+    private int clampPageSize(Integer limit) {
+        if (limit == null) {
+            return DEFAULT_PAGE_SIZE;
+        }
+        return Math.max(1, Math.min(limit, MAX_PAGE_SIZE));
+    }
+
+    private String buildPreview(String body) {
+        String singleLine = body.replaceAll("\\s+", " ").trim();
+        if (singleLine.length() <= PREVIEW_MAX_LENGTH) {
+            return singleLine;
+        }
+        return singleLine.substring(0, PREVIEW_MAX_LENGTH - 1) + "…";
+    }
+
+    private record TypingKey(Long conversationId, UUID userId) {
+    }
+}
