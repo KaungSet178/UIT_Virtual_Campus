@@ -79,7 +79,7 @@ class MessagingRepositoryTest {
     @Test
     @DisplayName("findMessageContacts excludes self and admins and filters by name or student number")
     void findMessageContactsFiltersSafely() {
-        List<User> allForAlice = userRepository.findMessageContacts(alice.getUserId(), null, PageRequest.of(0, 25));
+        List<User> allForAlice = userRepository.findMessageContacts(alice.getUserId(), "", PageRequest.of(0, 25));
         assertThat(allForAlice).extracting(User::getUserId).containsExactly(bob.getUserId());
         assertThat(allForAlice).extracting(User::getUserId).doesNotContain(alice.getUserId(), admin.getUserId());
 

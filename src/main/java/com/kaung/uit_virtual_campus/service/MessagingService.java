@@ -87,7 +87,7 @@ public class MessagingService {
     @Transactional(readOnly = true)
     public List<MessageContactResponse> searchContacts(String query) {
         UUID currentUserId = currentUserService.getCurrentUserId();
-        String normalized = StringUtils.hasText(query) ? query.trim() : null;
+        String normalized = StringUtils.hasText(query) ? query.trim() : "";
         return userRepository.findMessageContacts(currentUserId, normalized, PageRequest.of(0, MAX_CONTACT_RESULTS))
                 .stream()
                 .map(this::toContactResponse)

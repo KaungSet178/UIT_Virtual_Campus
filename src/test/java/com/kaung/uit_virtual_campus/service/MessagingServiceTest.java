@@ -239,4 +239,16 @@ class MessagingServiceTest {
         messagingService.notifyTyping(20L);
         verifyNoInteractions(messageRepository);
     }
+
+    @Test
+    @DisplayName("Empty contact search passes blank string rather than untyped null")
+    void searchContactsNormalizesBlankQuery() {
+        when(currentUserService.getCurrentUserId()).thenReturn(alice.getUserId());
+        when(userRepository.findMessageContacts(eq(alice.getUserId()), eq(""), any()))
+                .thenReturn(List.of(bob));
+
+        assertThat(messagingService.searchContacts(null)).hasSize(1);
+        assertThat(messagingService.searchContacts("   ")).hasSize(1);
+        verify(userRepository, times(2)).findMessageContacts(eq(alice.getUserId()), eq(""), any());
+    }
 }

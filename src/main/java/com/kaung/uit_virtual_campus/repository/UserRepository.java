@@ -50,6 +50,7 @@ public interface UserRepository extends JpaRepository<User, UUID> {
             @Param("department") String department
     );
 
+    /** Pass blank text, not null, to skip query: Postgres rejects LOWER() on an untyped null. */
     @Query("""
             SELECT u FROM User u
             JOIN FETCH u.studentProfile sp
@@ -64,7 +65,7 @@ public interface UserRepository extends JpaRepository<User, UUID> {
                   WHERE UPPER(adminRole.roleName) = 'ADMIN'
               )
               AND (
-                  :query IS NULL
+                  :query = ''
                   OR LOWER(COALESCE(u.fullName, '')) LIKE LOWER(CONCAT('%', :query, '%'))
                   OR LOWER(COALESCE(sp.studentNumber, '')) LIKE LOWER(CONCAT('%', :query, '%'))
               )
