@@ -76,7 +76,9 @@ class ReservationAvailabilityConsistencyTest {
                 currentUserService,
                 availabilityService,
                 notificationService,
-                userRepository
+                userRepository,
+                Clock.systemUTC(),
+                3
         );
 
         Building building = entityManager.persist(new Building("Building 2", "Academic"));
@@ -224,13 +226,26 @@ class ReservationAvailabilityConsistencyTest {
                 .hasMessageContaining("official schedule");
     }
 
+    private User otherStudent() {
+        return entityManager.persist(new User(
+                UUID.randomUUID(),
+                "other@example.com",
+                "Other Student",
+                null,
+                LocalDateTime.now(),
+                LocalDateTime.now(),
+                Set.of()
+        ));
+    }
+
     @Test
     @DisplayName("Approved reservations block both availability and reservation creation")
     void approvedReservationBlocksBothPaths() {
         LocalDate friday = LocalDate.of(2026, 9, 4);
         LocalTime start = LocalTime.of(14, 0);
         LocalTime end = LocalTime.of(15, 0);
-        Reservation approved = new Reservation(student, room214, friday, start, end, "Approved meeting");
+        // Booked by someone else: the student's own overlapping bookings are refused by a separate rule.
+        Reservation approved = new Reservation(otherStudent(), room214, friday, start, end, "Approved meeting");
         approved.approve(student);
         entityManager.persistAndFlush(approved);
         entityManager.clear();
@@ -256,7 +271,7 @@ class ReservationAvailabilityConsistencyTest {
         LocalDate friday = LocalDate.of(2026, 9, 4);
         LocalTime start = LocalTime.of(14, 0);
         LocalTime end = LocalTime.of(15, 0);
-        entityManager.persistAndFlush(new Reservation(student, room214, friday, start, end, "Pending meeting"));
+        entityManager.persistAndFlush(new Reservation(otherStudent(), room214, friday, start, end, "Pending meeting"));
         entityManager.clear();
 
         RoomAvailabilityResponse availability = availabilityService.getAvailability(room214.getRoomId(), friday, start, end);

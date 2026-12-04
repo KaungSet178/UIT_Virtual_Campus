@@ -1,6 +1,7 @@
 package com.kaung.uit_virtual_campus.controller;
 
 import com.kaung.uit_virtual_campus.dto.ReservationCreateRequest;
+import com.kaung.uit_virtual_campus.dto.ReservationQuotaResponse;
 import com.kaung.uit_virtual_campus.dto.ReservationResponse;
 import com.kaung.uit_virtual_campus.service.ReservationService;
 import jakarta.validation.Valid;
@@ -39,6 +40,12 @@ public class ReservationController {
     @GetMapping("/me")
     public List<ReservationResponse> listMyReservations() {
         return reservationService.getCurrentUserReservations();
+    }
+
+    /** How many reservation requests the signed-in user can still make today. */
+    @GetMapping("/me/quota")
+    public ReservationQuotaResponse getMyQuota() {
+        return reservationService.getCurrentUserQuota();
     }
 
     @GetMapping("/{reservationId}")

@@ -9,6 +9,7 @@ import org.springframework.stereotype.Repository;
 
 import java.time.LocalDate;
 import java.time.LocalTime;
+import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -17,6 +18,41 @@ import java.util.UUID;
 public interface ReservationRepository extends JpaRepository<Reservation, Long> {
 
     long countByStatus(ReservationStatus status);
+
+    /** Requests a user made in [from, to), cancelled ones excluded: these count toward the daily limit. */
+    @Query("""
+            SELECT COUNT(r) FROM Reservation r
+            WHERE r.user.userId = :userId
+              AND r.status <> com.kaung.uit_virtual_campus.entity.ReservationStatus.CANCELLED
+              AND r.createdAt >= :from
+              AND r.createdAt < :to
+            """)
+    long countRequestsMadeBetween(
+            @Param("userId") UUID userId,
+            @Param("from") OffsetDateTime from,
+            @Param("to") OffsetDateTime to
+    );
+
+    /** The user's own pending or approved reservations that overlap the requested slot, in any room. */
+    @Query("""
+            SELECT r FROM Reservation r
+            JOIN FETCH r.room room
+            WHERE r.user.userId = :userId
+              AND r.reservationDate = :reservationDate
+              AND r.status IN (
+                  com.kaung.uit_virtual_campus.entity.ReservationStatus.PENDING,
+                  com.kaung.uit_virtual_campus.entity.ReservationStatus.APPROVED
+              )
+              AND r.startTime < :requestedEnd
+              AND r.endTime > :requestedStart
+            ORDER BY r.startTime ASC
+            """)
+    List<Reservation> findOwnActiveOverlapping(
+            @Param("userId") UUID userId,
+            @Param("reservationDate") LocalDate reservationDate,
+            @Param("requestedStart") LocalTime requestedStart,
+            @Param("requestedEnd") LocalTime requestedEnd
+    );
 
     @Query("""
             SELECT r FROM Reservation r

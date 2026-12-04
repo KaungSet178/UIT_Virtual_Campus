@@ -2,6 +2,7 @@ package com.kaung.uit_virtual_campus.controller;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.kaung.uit_virtual_campus.dto.ReservationCreateRequest;
+import com.kaung.uit_virtual_campus.dto.ReservationQuotaResponse;
 import com.kaung.uit_virtual_campus.dto.ReservationResponse;
 import com.kaung.uit_virtual_campus.dto.RoomAvailabilityResponse;
 import com.kaung.uit_virtual_campus.entity.ReservationStatus;
@@ -93,6 +94,26 @@ class ReservationControllerTest {
         mockMvc.perform(get("/api/reservations/me"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].reservationId").value(30));
+    }
+
+    @Test
+    @DisplayName("Unauthenticated quota returns 401")
+    void quotaEndpoint() throws Exception {
+        mockMvc.perform(get("/api/reservations/me/quota"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    @WithMockUser
+    @DisplayName("Signed-in user gets their daily quota")
+    void authenticatedUserGetsQuota() throws Exception {
+        when(reservationService.getCurrentUserQuota()).thenReturn(new ReservationQuotaResponse(3, 1, 2));
+
+        mockMvc.perform(get("/api/reservations/me/quota"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.dailyLimit").value(3))
+                .andExpect(jsonPath("$.usedToday").value(1))
+                .andExpect(jsonPath("$.remainingToday").value(2));
     }
 
     @Test

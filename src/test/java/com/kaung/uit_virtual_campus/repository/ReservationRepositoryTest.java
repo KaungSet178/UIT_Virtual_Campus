@@ -106,6 +106,42 @@ class ReservationRepositoryTest {
     }
 
     @Test
+    @DisplayName("Daily request count includes pending, approved and rejected but not cancelled")
+    void countsRequestsMadeTodayWithoutCancelled() {
+        Reservation rejected = new Reservation(user, room, date, LocalTime.of(13, 0), LocalTime.of(14, 0), "Rejected");
+        rejected.reject();
+        entityManager.persist(rejected);
+        Reservation cancelled = new Reservation(user, room, date, LocalTime.of(15, 0), LocalTime.of(16, 0), "Cancelled");
+        cancelled.cancel();
+        entityManager.persist(cancelled);
+        entityManager.flush();
+
+        OffsetDateTime now = OffsetDateTime.now();
+        assertThat(reservationRepository.countRequestsMadeBetween(user.getUserId(), now.minusHours(1), now.plusHours(1)))
+                .isEqualTo(3);
+        assertThat(reservationRepository.countRequestsMadeBetween(user.getUserId(), now.plusHours(1), now.plusHours(2)))
+                .isZero();
+    }
+
+    @Test
+    @DisplayName("Own-overlap lookup finds active bookings in any room and allows back-to-back")
+    void findsOwnActiveOverlaps() {
+        Room otherRoom = entityManager.persist(new Room(room.getFloor(), "112", "Room 112", "CLASSROOM", "Room", "room_112"));
+        Reservation cancelled = new Reservation(user, otherRoom, date, LocalTime.of(14, 0), LocalTime.of(15, 0), "Cancelled");
+        cancelled.cancel();
+        entityManager.persist(cancelled);
+        entityManager.flush();
+
+        assertThat(reservationRepository.findOwnActiveOverlapping(user.getUserId(), date, LocalTime.of(9, 30), LocalTime.of(11, 30)))
+                .extracting(Reservation::getPurpose)
+                .containsExactly("Approved", "Pending");
+        assertThat(reservationRepository.findOwnActiveOverlapping(user.getUserId(), date, LocalTime.of(10, 0), LocalTime.of(11, 0)))
+                .isEmpty();
+        assertThat(reservationRepository.findOwnActiveOverlapping(user.getUserId(), date, LocalTime.of(14, 0), LocalTime.of(15, 0)))
+                .isEmpty();
+    }
+
+    @Test
     @DisplayName("Finds reservations for current user with details")
     void findsUserReservationsWithDetails() {
         List<Reservation> reservations = reservationRepository.findByUserIdWithDetails(user.getUserId());

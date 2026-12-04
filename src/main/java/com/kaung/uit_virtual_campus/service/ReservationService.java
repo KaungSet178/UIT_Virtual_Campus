@@ -1,6 +1,7 @@
 package com.kaung.uit_virtual_campus.service;
 
 import com.kaung.uit_virtual_campus.dto.ReservationCreateRequest;
+import com.kaung.uit_virtual_campus.dto.ReservationQuotaResponse;
 import com.kaung.uit_virtual_campus.dto.ReservationResponse;
 import com.kaung.uit_virtual_campus.entity.NotificationEntityType;
 import com.kaung.uit_virtual_campus.entity.NotificationType;
@@ -13,11 +14,14 @@ import com.kaung.uit_virtual_campus.exception.ResourceNotFoundException;
 import com.kaung.uit_virtual_campus.repository.ReservationRepository;
 import com.kaung.uit_virtual_campus.repository.RoomRepository;
 import com.kaung.uit_virtual_campus.repository.UserRepository;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Clock;
 import java.time.LocalDate;
+import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.UUID;
@@ -32,6 +36,9 @@ public class ReservationService {
     private final RoomAvailabilityService availabilityService;
     private final NotificationService notificationService;
     private final UserRepository userRepository;
+    private final Clock clock;
+    /** Requests a student may make per day (Myanmar time); cancelled requests don't count. */
+    private final int dailyRequestLimit;
 
     public ReservationService(
             ReservationRepository reservationRepository,
@@ -39,7 +46,9 @@ public class ReservationService {
             CurrentUserService currentUserService,
             RoomAvailabilityService availabilityService,
             NotificationService notificationService,
-            UserRepository userRepository
+            UserRepository userRepository,
+            Clock clock,
+            @Value("${app.reservations.daily-request-limit:3}") int dailyRequestLimit
     ) {
         this.reservationRepository = reservationRepository;
         this.roomRepository = roomRepository;
@@ -47,13 +56,23 @@ public class ReservationService {
         this.availabilityService = availabilityService;
         this.notificationService = notificationService;
         this.userRepository = userRepository;
+        this.clock = clock;
+        this.dailyRequestLimit = dailyRequestLimit;
     }
 
     @Transactional
     public ReservationResponse createReservation(ReservationCreateRequest request) {
         User user = currentUserService.getCurrentUser();
+        boolean limited = isLimited(user);
+        if (limited) {
+            lockUser(user);
+            assertUnderDailyLimit(user);
+        }
         Room room = lockRoom(request.roomId());
         availabilityService.validateDateTime(request.reservationDate(), request.startTime(), request.endTime());
+        if (limited) {
+            assertNoOwnOverlap(user, request);
+        }
         availabilityService.assertAvailableForReservation(
                 room.getRoomId(),
                 request.reservationDate(),
@@ -77,6 +96,15 @@ public class ReservationService {
                 saved.getReservationId()
         );
         return getReservationByIdForCurrentUser(saved.getReservationId());
+    }
+
+    public ReservationQuotaResponse getCurrentUserQuota() {
+        User user = currentUserService.getCurrentUser();
+        long used = requestsMadeToday(user);
+        if (!isLimited(user)) {
+            return new ReservationQuotaResponse(null, used, null);
+        }
+        return new ReservationQuotaResponse(dailyRequestLimit, used, (int) Math.max(0, dailyRequestLimit - used));
     }
 
     public List<ReservationResponse> getCurrentUserReservations() {
@@ -187,6 +215,47 @@ public class ReservationService {
     private Room lockRoom(Long roomId) {
         return roomRepository.findByIdForUpdate(roomId)
                 .orElseThrow(() -> new ResourceNotFoundException("Room not found with id: " + roomId));
+    }
+
+    /** Admins book on the university's behalf, so the daily limit and overlap rule are for everyone else. */
+    private boolean isLimited(User user) {
+        return !hasRole(user, "ADMIN");
+    }
+
+    private void lockUser(User user) {
+        userRepository.findByIdForUpdate(user.getUserId())
+                .orElseThrow(() -> new ResourceNotFoundException("User not found with id: " + user.getUserId()));
+    }
+
+    private long requestsMadeToday(User user) {
+        ZonedDateTime startOfToday = LocalDate.now(clock).atStartOfDay(clock.getZone());
+        return reservationRepository.countRequestsMadeBetween(
+                user.getUserId(),
+                startOfToday.toOffsetDateTime(),
+                startOfToday.plusDays(1).toOffsetDateTime()
+        );
+    }
+
+    private void assertUnderDailyLimit(User user) {
+        if (requestsMadeToday(user) >= dailyRequestLimit) {
+            throw new ConflictException("You've reached today's limit of " + dailyRequestLimit + " reservation "
+                    + (dailyRequestLimit == 1 ? "request" : "requests") + ". Try again tomorrow.");
+        }
+    }
+
+    /** Nobody can be in two rooms at once: block a request that overlaps one of the user's own active bookings. */
+    private void assertNoOwnOverlap(User user, ReservationCreateRequest request) {
+        List<Reservation> overlapping = reservationRepository.findOwnActiveOverlapping(
+                user.getUserId(),
+                request.reservationDate(),
+                request.startTime(),
+                request.endTime()
+        );
+        if (!overlapping.isEmpty()) {
+            Reservation existing = overlapping.get(0);
+            throw new ConflictException("You already have a reservation for " + roomLabel(existing.getRoom())
+                    + " on " + reservationSlot(existing) + ". Cancel it or pick a different time.");
+        }
     }
 
     private boolean isOwner(Reservation reservation, User currentUser) {
