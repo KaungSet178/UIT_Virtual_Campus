@@ -406,4 +406,29 @@ class MessagingServiceTest {
         assertThatThrownBy(() -> messagingService.deleteMessage(10L, 69L))
                 .isInstanceOf(AccessDeniedException.class);
     }
+
+    @Test
+    @DisplayName("Preserves emojis without splitting surrogate pairs when building previews")
+    void truncatesEmojiPreviewsSafely() {
+        OffsetDateTime t0 = OffsetDateTime.now(clock);
+        Conversation conv = new Conversation(ConversationType.DIRECT, "k", t0);
+        ReflectionTestUtils.setField(conv, "conversationId", 10L);
+        ConversationParticipant p1 = new ConversationParticipant(conv, alice, t0);
+        ConversationParticipant p2 = new ConversationParticipant(conv, bob, t0);
+
+        String longEmojiBody = "A".repeat(158) + "🎉🔥";
+        when(currentUserService.getCurrentUserId()).thenReturn(alice.getUserId());
+        when(participantRepository.findByConversationIdsWithUser(List.of(10L))).thenReturn(List.of(p1, p2));
+        when(messageRepository.save(any(Message.class))).thenAnswer(invocation -> {
+            Message m = invocation.getArgument(0);
+            ReflectionTestUtils.setField(m, "messageId", 88L);
+            return m;
+        });
+
+        MessageResponse response = messagingService.sendMessage(10L, new SendMessageRequest(longEmojiBody));
+        assertThat(response.body()).isEqualTo(longEmojiBody);
+        assertThat(conv.getLastMessagePreview()).endsWith("…");
+        assertThat(Character.isHighSurrogate(
+                conv.getLastMessagePreview().charAt(conv.getLastMessagePreview().length() - 2))).isFalse();
+    }
 }

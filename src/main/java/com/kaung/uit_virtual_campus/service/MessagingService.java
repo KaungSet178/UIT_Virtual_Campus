@@ -629,14 +629,11 @@ public class MessagingService {
         );
     }
 
-    private String resolveForwardedFromName(Message sourceMessage) {
+  private String resolveForwardedFromName(Message sourceMessage) {
         String name = StringUtils.hasText(sourceMessage.getForwardedFromName())
                 ? sourceMessage.getForwardedFromName().trim()
                 : resolveDisplayName(sourceMessage.getSender());
-        if (name.length() <= FORWARDED_NAME_MAX_LENGTH) {
-            return name;
-        }
-        return name.substring(0, FORWARDED_NAME_MAX_LENGTH - 1) + "…";
+        return truncateSafely(name, FORWARDED_NAME_MAX_LENGTH);
     }
 
     private String resolveDisplayName(User user) {
@@ -674,10 +671,18 @@ public class MessagingService {
 
     private String buildPreview(String body) {
         String singleLine = body.replaceAll("\\s+", " ").trim();
-        if (singleLine.length() <= PREVIEW_MAX_LENGTH) {
-            return singleLine;
+        return truncateSafely(singleLine, PREVIEW_MAX_LENGTH);
+    }
+
+    private String truncateSafely(String text, int maxCodeUnits) {
+        if (text.length() <= maxCodeUnits) {
+            return text;
         }
-        return singleLine.substring(0, PREVIEW_MAX_LENGTH - 1) + "…";
+        int end = maxCodeUnits - 1;
+        if (end > 0 && Character.isHighSurrogate(text.charAt(end - 1))) {
+            end--;
+        }
+        return text.substring(0, end) + "…";
     }
 
     private record TypingKey(Long conversationId, UUID userId) {
