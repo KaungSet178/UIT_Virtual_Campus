@@ -102,6 +102,15 @@ public class StudentProfile {
         return academicGroup;
     }
 
+    public void updateDetails(String studentNumber, String department, String programme,
+                              Short year, AcademicGroup academicGroup) {
+        this.studentNumber = studentNumber;
+        this.department = department;
+        this.programme = programme;
+        this.year = year;
+        this.academicGroup = academicGroup;
+    }
+
     public List<ClubMembership> getMemberships() {
         return Collections.unmodifiableList(memberships);
     }

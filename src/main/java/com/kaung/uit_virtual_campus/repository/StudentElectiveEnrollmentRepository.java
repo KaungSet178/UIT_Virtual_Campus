@@ -2,6 +2,7 @@ package com.kaung.uit_virtual_campus.repository;
 
 import com.kaung.uit_virtual_campus.entity.StudentElectiveEnrollment;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -48,5 +49,19 @@ public interface StudentElectiveEnrollmentRepository extends JpaRepository<Stude
     Set<Long> findCurrentEnrolledOfferingIds(
             @Param("studentProfileId") UUID studentProfileId,
             @Param("semesterId") Long semesterId
+    );
+
+    @Modifying
+    @Query("""
+            DELETE FROM StudentElectiveEnrollment enrollment
+            WHERE enrollment.studentProfile.studentId = :studentProfileId
+              AND enrollment.courseOffering.offeringId IN (
+                  SELECT co.offeringId FROM CourseOffering co
+                  WHERE co.academicGroup.groupId <> :academicGroupId
+              )
+            """)
+    int deleteOutsideAcademicGroup(
+            @Param("studentProfileId") UUID studentProfileId,
+            @Param("academicGroupId") Long academicGroupId
     );
 }

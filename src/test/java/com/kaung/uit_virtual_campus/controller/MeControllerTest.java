@@ -5,6 +5,7 @@ import com.kaung.uit_virtual_campus.dto.CurrentUserResponse;
 import com.kaung.uit_virtual_campus.dto.StaffProfileResponse;
 import com.kaung.uit_virtual_campus.dto.StudentProfileResponse;
 import com.kaung.uit_virtual_campus.dto.StudentOnboardingRequest;
+import com.kaung.uit_virtual_campus.dto.StudentProfileUpdateRequest;
 import com.kaung.uit_virtual_campus.entity.AcademicGroupType;
 import com.kaung.uit_virtual_campus.service.CurrentUserProfileService;
 import com.kaung.uit_virtual_campus.service.StudentOnboardingService;
@@ -21,10 +22,13 @@ import org.springframework.test.web.servlet.MockMvc;
 import java.util.List;
 import java.util.UUID;
 
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.mockito.ArgumentMatchers.any;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -145,6 +149,67 @@ class MeControllerTest {
                 .andExpect(jsonPath("$.roles[0]").value("STUDENT"))
                 .andExpect(jsonPath("$.studentProfile.studentNumber").value("UIT-007"))
                 .andExpect(jsonPath("$.studentProfile.academicGroup.groupType").value("SECTION"));
+    }
+
+    @Test
+    @DisplayName("PUT /api/me/student-profile requires authentication")
+    void profileUpdateRequiresAuthentication() throws Exception {
+        mockMvc.perform(put("/api/me/student-profile")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"fullName": "Student", "studentNumber": "UIT-001", "academicGroupId": 1}
+                                """))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    @WithMockUser
+    @DisplayName("PUT /api/me/student-profile saves the student's edits")
+    void profileUpdateSavesEdits() throws Exception {
+        when(studentOnboardingService.updateStudentProfile(any(StudentProfileUpdateRequest.class)))
+                .thenReturn(new CurrentUserResponse(
+                        UUID.fromString("88888888-8888-8888-8888-888888888888"),
+                        "student@uit.example",
+                        "New Name",
+                        "https://example.test/me.png",
+                        null,
+                        List.of("STUDENT"),
+                        new StudentProfileResponse("UIT-009", null, null, (short) 1,
+                                new AcademicGroupResponse(1L, (short) 1, AcademicGroupType.SECTION, "A", null, null)),
+                        null
+                ));
+
+        mockMvc.perform(put("/api/me/student-profile")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "fullName": "New Name",
+                                  "studentNumber": "UIT-009",
+                                  "academicGroupId": 1,
+                                  "profileImage": "https://example.test/me.png"
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.fullName").value("New Name"))
+                .andExpect(jsonPath("$.profileImage").value("https://example.test/me.png"));
+    }
+
+    @Test
+    @WithMockUser
+    @DisplayName("PUT /api/me/student-profile rejects a photo link that is not https")
+    void profileUpdateRejectsNonHttpsPhoto() throws Exception {
+        mockMvc.perform(put("/api/me/student-profile")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "fullName": "Student",
+                                  "studentNumber": "UIT-001",
+                                  "academicGroupId": 1,
+                                  "profileImage": "javascript:alert(1)"
+                                }
+                                """))
+                .andExpect(status().isBadRequest());
+        verify(studentOnboardingService, never()).updateStudentProfile(any());
     }
 
     @Test

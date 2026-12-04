@@ -112,6 +112,11 @@ public class User {
         this.updatedAt = LocalDateTime.now();
     }
 
+    public void updateProfile(String fullName, String phone, String profileImage) {
+        completeProfile(fullName, phone);
+        this.profileImage = profileImage;
+    }
+
     @PrePersist
     void prePersist() {
         LocalDateTime now = LocalDateTime.now();

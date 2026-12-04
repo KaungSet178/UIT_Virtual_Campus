@@ -2,6 +2,7 @@ package com.kaung.uit_virtual_campus.service;
 
 import com.kaung.uit_virtual_campus.dto.CurrentUserResponse;
 import com.kaung.uit_virtual_campus.dto.StudentOnboardingRequest;
+import com.kaung.uit_virtual_campus.dto.StudentProfileUpdateRequest;
 import com.kaung.uit_virtual_campus.entity.AcademicGroup;
 import com.kaung.uit_virtual_campus.entity.AcademicGroupType;
 import com.kaung.uit_virtual_campus.entity.Role;
@@ -94,6 +95,47 @@ public class StudentOnboardingService {
                 academicGroup
         ));
         studentElectiveService.enrollForOnboarding(studentProfile, request.electiveCourseOfferingId());
+
+        return currentUserProfileService.getCurrentUserProfile();
+    }
+
+    /** A student edits their own details and photo. The email stays as it is. */
+    @Transactional
+    public CurrentUserResponse updateStudentProfile(StudentProfileUpdateRequest request) {
+        UUID userId = currentUserService.getCurrentUserId();
+        StudentProfile studentProfile = studentProfileRepository.findWithUserByStudentId(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("Student profile not found"));
+        String studentNumber = request.studentNumber().trim();
+
+        studentProfileRepository.findByStudentNumber(studentNumber)
+                .filter(existing -> !existing.getStudentId().equals(userId))
+                .ifPresent(existing -> {
+                    throw new ConflictException("Student number is already registered.");
+                });
+
+        AcademicGroup academicGroup = academicGroupRepository.findById(request.academicGroupId())
+                .orElseThrow(() -> new ResourceNotFoundException(
+                        "Academic group not found with id: " + request.academicGroupId()
+                ));
+        AcademicGroup previousGroup = studentProfile.getAcademicGroup();
+
+        studentProfile.getUser().updateProfile(
+                request.fullName().trim(),
+                trimToNull(request.phone()),
+                trimToNull(request.profileImage())
+        );
+        studentProfile.updateDetails(
+                studentNumber,
+                departmentFor(academicGroup),
+                programmeFor(academicGroup),
+                academicGroup.getYear(),
+                academicGroup
+        );
+        studentProfileRepository.save(studentProfile);
+
+        if (previousGroup == null || !previousGroup.getGroupId().equals(academicGroup.getGroupId())) {
+            studentElectiveService.dropEnrollmentsOutsideGroup(studentProfile, academicGroup);
+        }
 
         return currentUserProfileService.getCurrentUserProfile();
     }

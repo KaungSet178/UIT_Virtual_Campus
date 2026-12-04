@@ -157,6 +157,12 @@ public class StudentElectiveService {
         enroll(studentProfile, courseOffering, activeSemester);
     }
 
+    /** After a class change: drop electives that belong to another group's timetable. */
+    @Transactional
+    public void dropEnrollmentsOutsideGroup(StudentProfile studentProfile, AcademicGroup academicGroup) {
+        enrollmentRepository.deleteOutsideAcademicGroup(studentProfile.getStudentId(), academicGroup.getGroupId());
+    }
+
     private StudentElectiveEnrollment enroll(
             StudentProfile studentProfile,
             CourseOffering courseOffering,

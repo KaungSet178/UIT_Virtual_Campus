@@ -2,6 +2,7 @@ package com.kaung.uit_virtual_campus.service;
 
 import com.kaung.uit_virtual_campus.dto.CurrentUserResponse;
 import com.kaung.uit_virtual_campus.dto.StudentOnboardingRequest;
+import com.kaung.uit_virtual_campus.dto.StudentProfileUpdateRequest;
 import com.kaung.uit_virtual_campus.entity.AcademicGroup;
 import com.kaung.uit_virtual_campus.entity.AcademicGroupType;
 import com.kaung.uit_virtual_campus.entity.Role;
@@ -85,6 +86,71 @@ class StudentOnboardingServiceTest {
                 LocalDateTime.now(),
                 Set.of()
         );
+    }
+
+    @Test
+    @DisplayName("A student can update their details, photo and class; the email stays the same")
+    void updatesStudentProfileAndDropsOldElectives() {
+        AcademicGroup oldSection = new AcademicGroup(1L, (short) 2, AcademicGroupType.SECTION, "A", null, null);
+        AcademicGroup major = new AcademicGroup(5L, (short) 3, AcademicGroupType.MAJOR, null, "CS", "Software Engineering");
+        StudentProfile profile = new StudentProfile(user, "UIT-001", null, null, (short) 2, oldSection);
+        StudentProfileUpdateRequest request = new StudentProfileUpdateRequest(
+                " New Name ", " UIT-009 ", 5L, " ", "https://example.test/me.png");
+        CurrentUserResponse expected = response(major, "CS", "Software Engineering", (short) 3);
+        when(currentUserService.getCurrentUserId()).thenReturn(userId);
+        when(studentProfileRepository.findWithUserByStudentId(userId)).thenReturn(Optional.of(profile));
+        when(studentProfileRepository.findByStudentNumber("UIT-009")).thenReturn(Optional.empty());
+        when(academicGroupRepository.findById(5L)).thenReturn(Optional.of(major));
+        when(currentUserProfileService.getCurrentUserProfile()).thenReturn(expected);
+
+        CurrentUserResponse response = service.updateStudentProfile(request);
+
+        assertThat(response).isSameAs(expected);
+        assertThat(user.getEmail()).isEqualTo("student@uit.example");
+        assertThat(user.getFullName()).isEqualTo("New Name");
+        assertThat(user.getPhone()).isNull();
+        assertThat(user.getProfileImage()).isEqualTo("https://example.test/me.png");
+        assertThat(profile.getStudentNumber()).isEqualTo("UIT-009");
+        assertThat(profile.getYear()).isEqualTo((short) 3);
+        assertThat(profile.getDepartment()).isEqualTo("CS");
+        assertThat(profile.getProgramme()).isEqualTo("Software Engineering");
+        assertThat(profile.getAcademicGroup()).isEqualTo(major);
+        verify(studentElectiveService).dropEnrollmentsOutsideGroup(profile, major);
+    }
+
+    @Test
+    @DisplayName("Updating a profile keeps electives when the class is unchanged")
+    void updateKeepsElectivesWhenClassIsUnchanged() {
+        AcademicGroup section = new AcademicGroup(1L, (short) 1, AcademicGroupType.SECTION, "A", null, null);
+        StudentProfile profile = new StudentProfile(user, "UIT-001", null, null, (short) 1, section);
+        when(currentUserService.getCurrentUserId()).thenReturn(userId);
+        when(studentProfileRepository.findWithUserByStudentId(userId)).thenReturn(Optional.of(profile));
+        when(studentProfileRepository.findByStudentNumber("UIT-001")).thenReturn(Optional.of(profile));
+        when(academicGroupRepository.findById(1L)).thenReturn(Optional.of(section));
+
+        service.updateStudentProfile(new StudentProfileUpdateRequest("Student", "UIT-001", 1L, "0912", null));
+
+        assertThat(user.getProfileImage()).isNull();
+        verify(studentElectiveService, never()).dropEnrollmentsOutsideGroup(any(), any());
+    }
+
+    @Test
+    @DisplayName("Updating a profile rejects another student's number")
+    void updateRejectsTakenStudentNumber() {
+        AcademicGroup section = new AcademicGroup(1L, (short) 1, AcademicGroupType.SECTION, "A", null, null);
+        StudentProfile profile = new StudentProfile(user, "UIT-001", null, null, (short) 1, section);
+        User other = new User(UUID.randomUUID(), "other@uit.example", "Other", null,
+                LocalDateTime.now(), LocalDateTime.now(), Set.of());
+        StudentProfile otherProfile = new StudentProfile(other, "UIT-002", null, null, (short) 1, section);
+        when(currentUserService.getCurrentUserId()).thenReturn(userId);
+        when(studentProfileRepository.findWithUserByStudentId(userId)).thenReturn(Optional.of(profile));
+        when(studentProfileRepository.findByStudentNumber("UIT-002")).thenReturn(Optional.of(otherProfile));
+
+        assertThatThrownBy(() -> service.updateStudentProfile(
+                new StudentProfileUpdateRequest("Student", "UIT-002", 1L, null, null)))
+                .isInstanceOf(ConflictException.class)
+                .hasMessage("Student number is already registered.");
+        assertThat(profile.getStudentNumber()).isEqualTo("UIT-001");
     }
 
     @Test
