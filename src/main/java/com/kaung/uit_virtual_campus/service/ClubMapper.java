@@ -26,6 +26,7 @@ public class ClubMapper {
                 club.getLogoUrl(),
                 club.getLeader().getUserId(),
                 club.getLeader().getFullName(),
+                club.getLeader().getProfileImage(),
                 activeMemberCount,
                 club.getCreatedAt(),
                 club.getUpdatedAt()

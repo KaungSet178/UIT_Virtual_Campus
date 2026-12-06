@@ -12,6 +12,7 @@ public record ClubResponse(
         String logoUrl,
         UUID leaderId,
         String leaderName,
+        String leaderProfileImage,
         long activeMemberCount,
         OffsetDateTime createdAt,
         OffsetDateTime updatedAt

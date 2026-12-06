@@ -266,6 +266,7 @@ class ClubControllerTest {
                 null,
                 UUID.randomUUID(),
                 "Leader",
+                null,
                 2L,
                 null,
                 null
